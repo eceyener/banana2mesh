@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Banana2Mesh Studio — 2D Views → C++20 3D</title>
+<style>
+  :root {
+    --bg: #0c0e13;
+    --panel: #141821;
+    --panel2: #1b2130;
+    --border: #262f42;
+    --text: #e8edf7;
+    --muted: #8b97b1;
+    --accent: #f5c542;
+    --accent2: #38bdf8;
+    --ok: #34d399;
+    --err: #f87171;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: grid;
+    grid-template-columns: 360px 1fr;
+    overflow: hidden;
+  }
+  aside {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow-y: auto;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand h1 {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(245, 197, 66, 0.14);
+    color: var(--accent);
+    border: 1px solid rgba(245, 197, 66, 0.35);
+    font-weight: 600;
+  }
+  .sub { font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .preset-meta {
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+  }
+  label {
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  textarea, select {
+    width: 100%;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+  }
+  textarea:focus, select:focus { border-color: var(--accent); }
+  textarea { resize: vertical; min-height: 78px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .slider-row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .btn {
+    width: 100%;
+    padding: 11px 14px;
+    border-radius: 8px;
+    border: none;
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+    transition: transform 0.08s ease, opacity 0.15s ease;
+  }
+  .btn:active { transform: scale(0.99); }
+  .btn-primary { background: var(--accent); color: #111; }
+  .btn-secondary {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .progress-box {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: none;
+  }
+  .progress-bar-bg {
+    height: 6px;
+    background: #0d1017;
+    border-radius: 999px;
+    overflow: hidden;
+    margin-top: 8px;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--accent), var(--accent2));
+    transition: width 0.25s ease;
+  }
+  .asset-list { display: flex; flex-direction: column; gap: 6px; }
+  .asset-item {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    cursor: pointer;
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .asset-item:hover, .asset-item.active { border-color: var(--accent); }
+  details {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  details summary { cursor: pointer; font-weight: 600; color: var(--text); }
+  details pre {
+    white-space: pre-wrap;
+    margin-top: 8px;
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 10.5px;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  main {
+    display: grid;
+    grid-template-rows: 1fr 190px;
+    height: 100vh;
+    position: relative;
+  }
+  #viewport {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: radial-gradient(circle at 50% 45%, #1a2030 0%, #0b0d12 75%);
+  }
+  .toolbar {
+    position: absolute;
+    top: 14px;
+    left: 14px;
+    right: 14px;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .toolbar-group {
+    display: flex;
+    gap: 8px;
+    pointer-events: auto;
+  }
+  .pill {
+    background: rgba(20, 24, 33, 0.85);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .pill.active, .pill:hover { border-color: var(--accent); color: var(--accent); }
+  .passes-strip {
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    padding: 12px 16px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+  .pass-card {
+    background: #0b0d12;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .pass-card img {
+    max-width: 100%;
+    max-height: 162px;
+    object-fit: contain;
+  }
+  .pass-label {
+    position: absolute;
+    top: 6px;
+    left: 8px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    background: rgba(12, 14, 19, 0.8);
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: var(--accent);
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+  <aside>
+    <div>
+      <div class="brand">
+        <h1>Banana2Mesh</h1>
+        <span class="badge">2D → C++20</span>
+      </div>
+      <p class="sub" style="margin-top:6px;">Zero GPU, zero 3D neural weights. Frontier 2D orthographic views fused by deterministic C++20 Surface Nets.</p>
+    </div>
+
+    <div>
+      <label for="subject">3D Asset Prompt</label>
+      <textarea id="subject" placeholder="e.g. a stylized medieval bronze crystal lantern with octagonal frame and top handle ring"></textarea>
+    </div>
+
+    <div>
+      <div class="row">
+        <div>
+          <label for="preset">Budget Preset</label>
+          <select id="preset">
+            <option value="draft">Draft 1K (~$0.034)</option>
+            <option value="standard" selected>Standard 2K (~$0.15)</option>
+            <option value="ultra-4k">Ultra 4K (~$0.34)</option>
+            <option value="ultra-8k">Ultra 8K (~$1.02)</option>
+          </select>
+        </div>
+        <div>
+          <label for="provider">Provider</label>
+          <select id="provider">
+            <option value="gemini" selected>Gemini</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="omni-toolkit">Omni-Toolkit</option>
+          </select>
+        </div>
+      </div>
+      <div class="preset-meta">
+        <span id="presetSpecs">6-view · 2K · 3 calls</span>
+        <span id="presetCost">Est. ~$0.15</span>
+      </div>
+    </div>
+
+    <div>
+      <div class="slider-row"><span>C++ Voxel Grid</span><strong id="gridVal">224³</strong></div>
+      <input type="range" id="gridRes" min="128" max="320" step="32" value="224" />
+    </div>
+
+    <div>
+      <div class="slider-row"><span>Depth Carving Weight</span><strong id="carveVal">0.35</strong></div>
+      <input type="range" id="depthCarve" min="0" max="0.60" step="0.05" value="0.35" />
+    </div>
+
+    <button class="btn btn-primary" id="btnGen">Generate 3D Asset</button>
+    <button class="btn btn-secondary" id="btnRecarve" disabled>Re-carve Active Mesh (Instant C++, $0)</button>
+
+    <div class="progress-box" id="progressBox">
+      <div style="display:flex; justify-content:space-between; font-size:12px;">
+        <span id="progMsg">Working...</span>
+        <strong id="progPct">0%</strong>
+      </div>
+      <div class="progress-bar-bg"><div class="progress-bar" id="progBar"></div></div>
+    </div>
+
+    <details id="promptPreviewBox">
+      <summary>Auto-Generated Prompt Template</summary>
+      <pre id="promptPreviewText">Type a prompt above to preview the orthographic template...</pre>
+    </details>
+
+    <div>
+      <label>Generated Assets</label>
+      <div class="asset-list" id="assetList"></div>
+    </div>
+  </aside>
+
+  <main>
+    <div id="viewport">
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <button class="pill active" id="modeTextured">Textured</button>
+          <button class="pill" id="modeClay">Clay Normals</button>
+          <button class="pill" id="modeWire">Wireframe</button>
+          <button class="pill active" id="btnSpin">Auto-Rotate</button>
+        </div>
+        <div class="toolbar-group">
+          <a class="pill" id="dlGlb" href="#" download="asset.glb">Download .GLB</a>
+          <a class="pill" id="dlObj" href="#" download="asset.obj">Download .OBJ</a>
+        </div>
+      </div>
+    </div>
+    <div class="passes-strip">
+      <div class="pass-card"><span class="pass-label">ALBEDO (RGBA)</span><img id="imgAlbedo" alt="" /></div>
+      <div class="pass-card"><span class="pass-label">NORMAL MAP</span><img id="imgNormal" alt="" /></div>
+      <div class="pass-card"><span class="pass-label">DEPTH MAP</span><img id="imgDepth" alt="" /></div>
+    </div>
+  </main>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const PRESETS = {
+  draft:      { layout: '4view', grid_res: 160, depth_carve: 0.00, specs: '4-view · 1K · medium think · 1 call',  cost: 'Est. ~$0.034' },
+  standard:   { layout: '6view', grid_res: 224, depth_carve: 0.35, specs: '6-view · 2K · medium think · 3 calls', cost: 'Est. ~$0.15'  },
+  'ultra-4k': { layout: '6view', grid_res: 288, depth_carve: 0.40, specs: '6-view · 4K · high think · 3 calls',   cost: 'Est. ~$0.34'  },
+  'ultra-8k': { layout: '6view', grid_res: 320, depth_carve: 0.40, specs: '6-view · 8K · high think · 3 calls',   cost: 'Est. ~$1.02'  },
+};
+
+const container = document.getElementById('viewport');
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, container.clientWidth / container.clientHeight, 0.05, 50);
+camera.position.set(2.1, 1.35, 2.3);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(container.clientWidth, container.clientHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+container.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 2.0;
+
+// Studio 3-point lighting
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const key = new THREE.DirectionalLight(0xfff6e5, 1.8); key.position.set(3, 5, 4); scene.add(key);
+const fill = new THREE.DirectionalLight(0xc2dcff, 0.8); fill.position.set(-4, 2, -2); scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffd28a, 0.7); rim.position.set(0, 3, -5); scene.add(rim);
+
+const grid = new THREE.GridHelper(3.0, 12, 0x2a3348, 0x181e2c);
+grid.position.y = -0.82;
+scene.add(grid);
+
+const loader = new GLTFLoader();
+let currentModel = null;
+let renderMode = 'textured';
+let activeAsset = null;
+
+function applyRenderMode() {
+  if (!currentModel) return;
+  currentModel.traverse(obj => {
+    if (!obj.isMesh) return;
+    if (renderMode === 'textured') {
+      obj.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, metalness: 0.15 });
+    } else if (renderMode === 'clay') {
+      obj.material = new THREE.MeshStandardMaterial({ color: 0xd6dce8, roughness: 0.55, metalness: 0.05 });
+    } else if (renderMode === 'wire') {
+      obj.material = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true });
+    }
+  });
+}
+
+function loadGLB(url) {
+  loader.load(url, gltf => {
+    if (currentModel) scene.remove(currentModel);
+    currentModel = gltf.scene;
+    scene.add(currentModel);
+    applyRenderMode();
+  });
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = container.clientWidth / container.clientHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(container.clientWidth, container.clientHeight);
+});
+
+(function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+})();
+
+// UI bindings
+const presetEl = document.getElementById('preset');
+const providerEl = document.getElementById('provider');
+const gridResEl = document.getElementById('gridRes');
+const depthCarveEl = document.getElementById('depthCarve');
+
+function syncSlidersDisplay() {
+  document.getElementById('gridVal').textContent = `${gridResEl.value}³`;
+  document.getElementById('carveVal').textContent = Number(depthCarveEl.value).toFixed(2);
+}
+
+function applyPresetDefaults() {
+  const cfg = PRESETS[presetEl.value] || PRESETS.standard;
+  gridResEl.value = cfg.grid_res;
+  depthCarveEl.value = cfg.depth_carve;
+  syncSlidersDisplay();
+  document.getElementById('presetSpecs').textContent = cfg.specs;
+  document.getElementById('presetCost').textContent = cfg.cost;
+  updatePromptPreview();
+}
+
+gridResEl.oninput = syncSlidersDisplay;
+depthCarveEl.oninput = syncSlidersDisplay;
+presetEl.addEventListener('change', applyPresetDefaults);
+
+['modeTextured', 'modeClay', 'modeWire'].forEach(id => {
+  document.getElementById(id).onclick = () => {
+    ['modeTextured', 'modeClay', 'modeWire'].forEach(x => document.getElementById(x).classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+    renderMode = id === 'modeTextured' ? 'textured' : (id === 'modeClay' ? 'clay' : 'wire');
+    applyRenderMode();
+  };
+});
+document.getElementById('btnSpin').onclick = e => {
+  controls.autoRotate = !controls.autoRotate;
+  e.target.classList.toggle('active', controls.autoRotate);
+};
+
+async function updatePromptPreview() {
+  const subj = document.getElementById('subject').value.trim() || 'a stylized copper teapot';
+  const cfg = PRESETS[presetEl.value] || PRESETS.high;
+  try {
+    const r = await fetch(`/api/prompt-preview?subject=${encodeURIComponent(subj)}&layout=${cfg.layout}`);
+    const d = await r.json();
+    document.getElementById('promptPreviewText').textContent = d.albedo_prompt || '';
+  } catch {
+    // Ignore transient preview errors while typing
+  }
+}
+document.getElementById('subject').addEventListener('input', updatePromptPreview);
+
+function selectAsset(a) {
+  activeAsset = a;
+  loadGLB(a.glb_url);
+  document.getElementById('dlGlb').href = a.glb_url;
+  document.getElementById('dlObj').href = a.obj_url;
+  document.getElementById('imgAlbedo').src = a.albedo_url || '';
+  document.getElementById('imgNormal').src = a.normal_url || '';
+  document.getElementById('imgDepth').src = a.depth_url || '';
+  document.getElementById('btnRecarve').disabled = !a.can_recarve;
+  document.querySelectorAll('.asset-item').forEach(el => el.classList.toggle('active', el.dataset.id === a.id));
+}
+
+async function refreshAssets(autoSelectId = null) {
+  const r = await fetch('/api/assets');
+  const data = await r.json();
+  const list = document.getElementById('assetList');
+  list.innerHTML = '';
+  data.assets.forEach(a => {
+    const div = document.createElement('div');
+    div.className = 'asset-item';
+    div.dataset.id = a.id;
+    const tag = a.preset || a.layout || 'mesh';
+    div.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px;">${a.subject}</span><span class="badge">${tag}</span>`;
+    div.onclick = () => selectAsset(a);
+    list.appendChild(div);
+  });
+  const target = autoSelectId ? data.assets.find(x => x.id === autoSelectId) : data.assets[0];
+  if (target) selectAsset(target);
+}
+
+document.getElementById('btnGen').onclick = async () => {
+  const subject = document.getElementById('subject').value.trim();
+  if (!subject) return alert('Enter a short 3D asset prompt first!');
+  const btn = document.getElementById('btnGen');
+  const box = document.getElementById('progressBox');
+  btn.disabled = true;
+  box.style.display = 'block';
+  document.getElementById('progMsg').textContent = 'Submitting...';
+  document.getElementById('progPct').textContent = '5%';
+  document.getElementById('progBar').style.width = '5%';
+
+  const r = await fetch('/api/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      subject,
+      preset: presetEl.value,
+      provider: providerEl.value,
+      grid_res: Number(gridResEl.value),
+      depth_carve: Number(depthCarveEl.value),
+    }),
+  });
+  const { job_id, error } = await r.json();
+  if (error) { alert(error); btn.disabled = false; return; }
+
+  const timer = setInterval(async () => {
+    const sr = await fetch(`/api/status/${job_id}`);
+    const st = await sr.json();
+    document.getElementById('progMsg').textContent = st.message || st.status;
+    document.getElementById('progPct').textContent = `${st.progress || 0}%`;
+    document.getElementById('progBar').style.width = `${st.progress || 0}%`;
+    if (st.status === 'done') {
+      clearInterval(timer);
+      btn.disabled = false;
+      await refreshAssets(job_id);
+    } else if (st.status === 'error') {
+      clearInterval(timer);
+      btn.disabled = false;
+      alert('Error: ' + st.message);
+    }
+  }, 1500);
+};
+
+document.getElementById('btnRecarve').onclick = async () => {
+  if (!activeAsset || !activeAsset.can_recarve) return;
+  const btn = document.getElementById('btnRecarve');
+  btn.disabled = true;
+  btn.textContent = 'Re-carving in C++20...';
+  try {
+    const r = await fetch(`/api/recarve/${activeAsset.id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grid_res: Number(gridResEl.value),
+        depth_carve: Number(depthCarveEl.value),
+        layout: activeAsset.layout,
+      }),
+    });
+    const d = await r.json();
+    if (d.glb_url) loadGLB(d.glb_url);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Re-carve Active Mesh (Instant C++, $0)';
+  }
+};
+
+applyPresetDefaults();
+refreshAssets();
+</script>
+</body>
+</html>

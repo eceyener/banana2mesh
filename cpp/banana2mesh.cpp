@@ -1,0 +1,1292 @@
+// banana2mesh.cpp — Deterministic C++20 2D-to-3D Asset Reconstructor
+// Reconstructs a watertight, textured, normal-refined 3D mesh (.obj + .glb)
+// directly from orthographic multi-view Albedo (RGBA) + optional Normal + Depth sheets.
+//
+// Zero neural 3D models. Pure geometry:
+//   1. Exact 2D Euclidean Signed Distance Transform (Felzenszwalb-Huttenlocher) per view
+//   2. Visual Hull SDF + Visual-Hull-Calibrated Multi-View Depth Carving (OpenMP)
+//   3. Watertight Surface Nets Isosurface Extraction + Taubin Shrinkage-Free Smoothing
+//   4. Occlusion-Aware Multi-View Albedo Projection, World-Space Normal Fusion & Micro-Relief
+//   5. Binary glTF 2.0 (.glb) + Wavefront (.obj) Export
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "third_party/stb_image.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+struct Vec3 {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    Vec3() = default;
+    Vec3(float x_, float y_, float z_) : x(x_), y(y_), z(z_) {}
+    Vec3 operator+(const Vec3& o) const { return {x + o.x, y + o.y, z + o.z}; }
+    Vec3 operator-(const Vec3& o) const { return {x - o.x, y - o.y, z - o.z}; }
+    Vec3 operator*(float s) const { return {x * s, y * s, z * s}; }
+    Vec3& operator+=(const Vec3& o) { x += o.x; y += o.y; z += o.z; return *this; }
+};
+
+static inline float dot(const Vec3& a, const Vec3& b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+static inline Vec3 cross(const Vec3& a, const Vec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+static inline float length(const Vec3& a) {
+    return std::sqrt(dot(a, a));
+}
+
+static inline Vec3 normalize(const Vec3& a) {
+    float l = length(a);
+    return (l > 1e-8f) ? (a * (1.0f / l)) : Vec3(0.0f, 1.0f, 0.0f);
+}
+
+static std::string toLower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+static bool isNonePath(const std::string& s) {
+    return s.empty() || toLower(s) == "none";
+}
+
+static std::string jsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        switch (c) {
+            case '\"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned char>(c));
+                    out += buf;
+                } else {
+                    out.push_back(c);
+                }
+        }
+    }
+    return out;
+}
+
+struct ImageRGBA {
+    int w = 0, h = 0;
+    std::vector<uint8_t> data; // w * h * 4
+
+    bool load(const std::string& path) {
+        int ch = 0;
+        uint8_t* ptr = stbi_load(path.c_str(), &w, &h, &ch, 4);
+        if (!ptr) {
+            std::cerr << "Failed to load image: " << path << "\n";
+            return false;
+        }
+        data.assign(ptr, ptr + static_cast<size_t>(w) * h * 4);
+        stbi_image_free(ptr);
+        return true;
+    }
+
+    ImageRGBA crop(int x0, int y0, int cw, int ch) const {
+        ImageRGBA out;
+        out.w = cw;
+        out.h = ch;
+        out.data.resize(static_cast<size_t>(cw) * ch * 4);
+        for (int y = 0; y < ch; ++y) {
+            const uint8_t* src = &data[(static_cast<size_t>(y0 + y) * w + x0) * 4];
+            uint8_t* dst = &out.data[static_cast<size_t>(y) * cw * 4];
+            std::memcpy(dst, src, static_cast<size_t>(cw) * 4);
+        }
+        return out;
+    }
+
+    Vec3 sampleRGBBilinear(float u, float v) const {
+        u = std::clamp(u, 0.0f, static_cast<float>(w - 1));
+        v = std::clamp(v, 0.0f, static_cast<float>(h - 1));
+        int x0 = static_cast<int>(std::floor(u));
+        int y0 = static_cast<int>(std::floor(v));
+        int x1 = std::min(x0 + 1, w - 1);
+        int y1 = std::min(y0 + 1, h - 1);
+        float fx = u - x0;
+        float fy = v - y0;
+        auto get = [&](int x, int y) -> Vec3 {
+            size_t idx = (static_cast<size_t>(y) * w + x) * 4;
+            return {data[idx] / 255.0f, data[idx + 1] / 255.0f, data[idx + 2] / 255.0f};
+        };
+        Vec3 c00 = get(x0, y0), c10 = get(x1, y0), c01 = get(x0, y1), c11 = get(x1, y1);
+        Vec3 c0 = c00 * (1.0f - fx) + c10 * fx;
+        Vec3 c1 = c01 * (1.0f - fx) + c11 * fx;
+        return c0 * (1.0f - fy) + c1 * fy;
+    }
+};
+
+// 1D Squared Euclidean Distance Transform (Felzenszwalb & Huttenlocher 2012)
+static void edt1d(const std::vector<float>& f, std::vector<float>& d, int n) {
+    std::vector<int> v(n);
+    std::vector<float> z(n + 1);
+    int k = 0;
+    v[0] = 0;
+    z[0] = -std::numeric_limits<float>::infinity();
+    z[1] = std::numeric_limits<float>::infinity();
+    for (int q = 1; q < n; ++q) {
+        float s;
+        while (true) {
+            int r = v[k];
+            s = ((f[q] + float(q * q)) - (f[r] + float(r * r))) / (2.0f * float(q - r));
+            if (s <= z[k]) {
+                --k;
+            } else {
+                break;
+            }
+        }
+        ++k;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = std::numeric_limits<float>::infinity();
+    }
+    k = 0;
+    for (int q = 0; q < n; ++q) {
+        while (z[k + 1] < float(q)) ++k;
+        float diff = float(q - v[k]);
+        d[q] = diff * diff + f[v[k]];
+    }
+}
+
+static std::vector<float> compute2DEDT(const std::vector<uint8_t>& mask, int w, int h, uint8_t targetVal) {
+    const float INF = 1e12f;
+    std::vector<float> grid(static_cast<size_t>(w) * h);
+    for (size_t i = 0; i < grid.size(); ++i) {
+        grid[i] = (mask[i] == targetVal) ? 0.0f : INF;
+    }
+    std::vector<float> f(std::max(w, h)), d(std::max(w, h));
+    // Columns
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) f[y] = grid[static_cast<size_t>(y) * w + x];
+        edt1d(f, d, h);
+        for (int y = 0; y < h; ++y) grid[static_cast<size_t>(y) * w + x] = d[y];
+    }
+    // Rows
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) f[x] = grid[static_cast<size_t>(y) * w + x];
+        edt1d(f, d, w);
+        for (int x = 0; x < w; ++x) grid[static_cast<size_t>(y) * w + x] = std::sqrt(d[x]);
+    }
+    return grid;
+}
+
+struct OrthoView {
+    std::string name;
+    ImageRGBA albedo;
+    ImageRGBA normalImg;
+    ImageRGBA depthImg;
+    std::vector<uint8_t> mask;  // 1 = inside, 0 = outside
+    std::vector<float> sdfPx;   // negative inside, positive outside (in pixels)
+    std::vector<float> depth01; // [0,1] raw depth (1=near, 0=far)
+
+    // Bounding box in quadrant pixel coords
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    float cx = 0.0f, cy = 0.0f;
+
+    // Right-handed orthographic camera basis in world space:
+    //   right:  +u (image right)
+    //   up:     -v (image up)
+    //   toward: direction toward camera (higher depth = larger dot(p, toward))
+    Vec3 right, up, toward;
+
+    // Affine depth calibration: world_z = depthScale * depth01 + depthBias
+    float depthScale = 0.0f;
+    float depthBias = 0.0f;
+    bool hasDepth = false;
+    bool hasNormal = false;
+
+    // Rasterized mesh Z-buffer for visibility during texture/normal projection
+    std::vector<float> meshZBuf;
+
+    void buildMaskAndSDF() {
+        int w = albedo.w, h = albedo.h;
+        mask.assign(static_cast<size_t>(w) * h, 0);
+        x0 = w; y0 = h; x1 = 0; y1 = 0;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                uint8_t a = albedo.data[(static_cast<size_t>(y) * w + x) * 4 + 3];
+                if (a > 128) {
+                    mask[static_cast<size_t>(y) * w + x] = 1;
+                    x0 = std::min(x0, x); y0 = std::min(y0, y);
+                    x1 = std::max(x1, x); y1 = std::max(y1, y);
+                }
+            }
+        }
+        if (x1 < x0 || y1 < y0) {
+            x0 = 0; y0 = 0; x1 = w - 1; y1 = h - 1;
+        }
+        cx = 0.5f * (x0 + x1);
+        cy = 0.5f * (y0 + y1);
+
+        auto distToInside = compute2DEDT(mask, w, h, 1);
+        auto distToOutside = compute2DEDT(mask, w, h, 0);
+        sdfPx.resize(static_cast<size_t>(w) * h);
+        for (size_t i = 0; i < sdfPx.size(); ++i) {
+            sdfPx[i] = mask[i] ? -distToOutside[i] : distToInside[i];
+        }
+
+        hasNormal = (normalImg.w > 0 && normalImg.h > 0);
+
+        if (depthImg.w > 0 && depthImg.h > 0) {
+            hasDepth = true;
+            depth01.resize(static_cast<size_t>(depthImg.w) * depthImg.h);
+            for (size_t i = 0; i < depth01.size(); ++i) {
+                float r = depthImg.data[i * 4 + 0];
+                float g = depthImg.data[i * 4 + 1];
+                float b = depthImg.data[i * 4 + 2];
+                depth01[i] = (r + g + b) / (3.0f * 255.0f);
+            }
+        }
+    }
+
+    inline void project(const Vec3& p, float pxPerWorld, float& u, float& v, float& z) const {
+        u = cx + dot(p, right) * pxPerWorld;
+        v = cy - dot(p, up) * pxPerWorld;
+        z = dot(p, toward);
+    }
+
+    float sampleSDFPx(float u, float v) const {
+        int w = albedo.w, h = albedo.h;
+        if (u < 0.0f || u >= float(w - 1) || v < 0.0f || v >= float(h - 1)) {
+            float dx = std::max({0.0f, -u, u - float(w - 1)});
+            float dy = std::max({0.0f, -v, v - float(h - 1)});
+            return std::sqrt(dx * dx + dy * dy) + 1.0f;
+        }
+        int ix = static_cast<int>(u);
+        int iy = static_cast<int>(v);
+        float fx = u - ix, fy = v - iy;
+        size_t i00 = static_cast<size_t>(iy) * w + ix;
+        float s0 = sdfPx[i00] * (1.0f - fx) + sdfPx[i00 + 1] * fx;
+        float s1 = sdfPx[i00 + w] * (1.0f - fx) + sdfPx[i00 + w + 1] * fx;
+        return s0 * (1.0f - fy) + s1 * fy;
+    }
+
+    float sampleDepth01(float u, float v) const {
+        int w = depthImg.w, h = depthImg.h;
+        if (w != albedo.w || h != albedo.h) {
+            u = u * (float(w - 1) / std::max(1.0f, float(albedo.w - 1)));
+            v = v * (float(h - 1) / std::max(1.0f, float(albedo.h - 1)));
+        }
+        u = std::clamp(u, 0.0f, float(w - 1));
+        v = std::clamp(v, 0.0f, float(h - 1));
+        int ix = static_cast<int>(u);
+        int iy = static_cast<int>(v);
+        int ix1 = std::min(ix + 1, w - 1);
+        int iy1 = std::min(iy + 1, h - 1);
+        float fx = u - ix, fy = v - iy;
+        float d00 = depth01[static_cast<size_t>(iy) * w + ix];
+        float d10 = depth01[static_cast<size_t>(iy) * w + ix1];
+        float d01 = depth01[static_cast<size_t>(iy1) * w + ix];
+        float d11 = depth01[static_cast<size_t>(iy1) * w + ix1];
+        return (d00 * (1.0f - fx) + d10 * fx) * (1.0f - fy) + (d01 * (1.0f - fx) + d11 * fx) * fy;
+    }
+
+    Vec3 sampleWorldNormal(float u, float v) const {
+        if (normalImg.w != albedo.w || normalImg.h != albedo.h) {
+            u = u * (float(normalImg.w - 1) / std::max(1.0f, float(albedo.w - 1)));
+            v = v * (float(normalImg.h - 1) / std::max(1.0f, float(albedo.h - 1)));
+        }
+        Vec3 rgb = normalImg.sampleRGBBilinear(u, v);
+        // OpenGL camera-space normal: (+u right, +v_up up, +w toward camera)
+        Vec3 nc(rgb.x * 2.0f - 1.0f, rgb.y * 2.0f - 1.0f, std::max(0.05f, rgb.z * 2.0f - 1.0f));
+        nc = normalize(nc);
+        return normalize(right * nc.x + up * nc.y + toward * nc.z);
+    }
+};
+
+struct Mesh {
+    std::vector<Vec3> pos;
+    std::vector<Vec3> nrm;
+    std::vector<Vec3> col;
+    std::vector<uint32_t> idx; // 3 per triangle
+};
+
+static std::vector<std::vector<uint32_t>> buildVertexAdjacency(const Mesh& m) {
+    size_t nv = m.pos.size();
+    std::vector<std::vector<uint32_t>> adj(nv);
+    for (size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+        uint32_t a = m.idx[t], b = m.idx[t + 1], c = m.idx[t + 2];
+        adj[a].push_back(b); adj[a].push_back(c);
+        adj[b].push_back(a); adj[b].push_back(c);
+        adj[c].push_back(a); adj[c].push_back(b);
+    }
+    for (auto& nbrs : adj) {
+        std::sort(nbrs.begin(), nbrs.end());
+        nbrs.erase(std::unique(nbrs.begin(), nbrs.end()), nbrs.end());
+    }
+    return adj;
+}
+
+static void computeVertexNormals(Mesh& m) {
+    m.nrm.assign(m.pos.size(), Vec3(0, 0, 0));
+    for (size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+        uint32_t i0 = m.idx[t], i1 = m.idx[t + 1], i2 = m.idx[t + 2];
+        Vec3 fn = cross(m.pos[i1] - m.pos[i0], m.pos[i2] - m.pos[i0]);
+        m.nrm[i0] += fn;
+        m.nrm[i1] += fn;
+        m.nrm[i2] += fn;
+    }
+    for (auto& n : m.nrm) n = normalize(n);
+}
+
+static void taubinSmooth(Mesh& m, int iterations, float lambda = 0.45f, float mu = -0.47f) {
+    if (iterations <= 0 || m.pos.empty()) return;
+    size_t nv = m.pos.size();
+    auto adj = buildVertexAdjacency(m);
+    std::vector<Vec3> tmp(nv);
+    auto step = [&](float factor) {
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            const auto& nbrs = adj[static_cast<size_t>(i)];
+            if (nbrs.empty()) {
+                tmp[static_cast<size_t>(i)] = m.pos[static_cast<size_t>(i)];
+                continue;
+            }
+            Vec3 avg(0, 0, 0);
+            for (uint32_t j : nbrs) avg += m.pos[j];
+            avg = avg * (1.0f / float(nbrs.size()));
+            tmp[static_cast<size_t>(i)] = m.pos[static_cast<size_t>(i)] + (avg - m.pos[static_cast<size_t>(i)]) * factor;
+        }
+        m.pos.swap(tmp);
+    };
+    for (int it = 0; it < iterations; ++it) {
+        step(lambda);
+        step(mu);
+    }
+}
+
+// Screened-Poisson normal-guided micro-relief along geometric normals.
+// Integrates tangential normal deviation (fusedN - geoN) into a zero-mean local height field,
+// softly clamped to +-maxRelief and strictly bounded by local edge length to prevent face inversion.
+static void applyNormalMicroRelief(
+    Mesh& m,
+    const std::vector<Vec3>& geoN,
+    const std::vector<Vec3>& fusedN,
+    float maxRelief
+) {
+    if (maxRelief <= 1e-7f || m.pos.empty()) return;
+    size_t nv = m.pos.size();
+    auto adj = buildVertexAdjacency(m);
+
+    std::vector<Vec3> deltaN(nv);
+    std::vector<float> avgEdgeLen(nv, 0.0f);
+
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(static)
+    #endif
+    for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+        size_t idx = static_cast<size_t>(i);
+        Vec3 d = fusedN[idx] - geoN[idx];
+        // Project onto tangent plane of geoN
+        d = d - geoN[idx] * dot(d, geoN[idx]);
+        deltaN[idx] = d;
+
+        const auto& nbrs = adj[idx];
+        if (!nbrs.empty()) {
+            float sumL = 0.0f;
+            for (uint32_t j : nbrs) sumL += length(m.pos[j] - m.pos[idx]);
+            avgEdgeLen[idx] = sumL / float(nbrs.size());
+        }
+    }
+
+    // 6 damped screened-Poisson Jacobi iterations (screening lambda_s = 0.25 suppresses low-freq drift)
+    std::vector<float> h(nv, 0.0f);
+    std::vector<float> hNext(nv, 0.0f);
+    const float invScreen = 1.0f / (1.0f + 0.25f);
+
+    for (int iter = 0; iter < 6; ++iter) {
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            size_t idx = static_cast<size_t>(i);
+            const auto& nbrs = adj[idx];
+            if (nbrs.empty()) {
+                hNext[idx] = 0.0f;
+                continue;
+            }
+            float acc = 0.0f;
+            const Vec3& pi = m.pos[idx];
+            const Vec3& dni = deltaN[idx];
+            for (uint32_t j : nbrs) {
+                Vec3 e = m.pos[j] - pi;
+                Vec3 dnAvg = (dni + deltaN[j]) * 0.5f;
+                acc += h[j] + dot(dnAvg, e);
+            }
+            hNext[idx] = (acc / float(nbrs.size())) * invScreen;
+        }
+        h.swap(hNext);
+    }
+
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(static)
+    #endif
+    for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+        size_t idx = static_cast<size_t>(i);
+        float safeLimit = std::min(maxRelief, 0.35f * avgEdgeLen[idx]);
+        if (safeLimit > 1e-7f) {
+            float disp = std::tanh(h[idx] / maxRelief) * maxRelief;
+            disp = std::clamp(disp, -safeLimit, safeLimit);
+            m.pos[idx] += geoN[idx] * disp;
+        }
+    }
+}
+
+// Rasterize mesh triangles into each view's orthographic Z-buffer for occlusion testing
+static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerWorld) {
+    int w = view.albedo.w, h = view.albedo.h;
+    view.meshZBuf.assign(static_cast<size_t>(w) * h, -1e9f);
+    for (size_t t = 0; t + 2 < mesh.idx.size(); t += 3) {
+        float u[3], v[3], z[3];
+        for (int k = 0; k < 3; ++k) {
+            view.project(mesh.pos[mesh.idx[t + k]], pxPerWorld, u[k], v[k], z[k]);
+        }
+        int minX = std::max(0, static_cast<int>(std::floor(std::min({u[0], u[1], u[2]}))));
+        int maxX = std::min(w - 1, static_cast<int>(std::ceil(std::max({u[0], u[1], u[2]}))));
+        int minY = std::max(0, static_cast<int>(std::floor(std::min({v[0], v[1], v[2]}))));
+        int maxY = std::min(h - 1, static_cast<int>(std::ceil(std::max({v[0], v[1], v[2]}))));
+        float denom = (v[1] - v[2]) * (u[0] - u[2]) + (u[2] - u[1]) * (v[0] - v[2]);
+        if (std::abs(denom) < 1e-6f) continue;
+        float invDenom = 1.0f / denom;
+        for (int py = minY; py <= maxY; ++py) {
+            for (int px = minX; px <= maxX; ++px) {
+                float fx = px + 0.5f, fy = py + 0.5f;
+                float w0 = ((v[1] - v[2]) * (fx - u[2]) + (u[2] - u[1]) * (fy - v[2])) * invDenom;
+                float w1 = ((v[2] - v[0]) * (fx - u[2]) + (u[0] - u[2]) * (fy - v[2])) * invDenom;
+                float w2 = 1.0f - w0 - w1;
+                if (w0 >= -1e-4f && w1 >= -1e-4f && w2 >= -1e-4f) {
+                    float pz = w0 * z[0] + w1 * z[1] + w2 * z[2];
+                    size_t idx = static_cast<size_t>(py) * w + px;
+                    if (pz > view.meshZBuf[idx]) view.meshZBuf[idx] = pz;
+                }
+            }
+        }
+    }
+}
+
+static bool writeOBJ(const std::string& path, const Mesh& m) {
+    std::ofstream out(path);
+    if (!out) return false;
+    out << "# Generated by banana2mesh (C++20 Deterministic 2D-to-3D)\n";
+    out << "# Vertices: " << m.pos.size() << ", Triangles: " << m.idx.size() / 3 << "\n";
+    for (size_t i = 0; i < m.pos.size(); ++i) {
+        out << "v " << m.pos[i].x << " " << m.pos[i].y << " " << m.pos[i].z
+            << " " << m.col[i].x << " " << m.col[i].y << " " << m.col[i].z << "\n";
+    }
+    for (size_t i = 0; i < m.nrm.size(); ++i) {
+        out << "vn " << m.nrm[i].x << " " << m.nrm[i].y << " " << m.nrm[i].z << "\n";
+    }
+    for (size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+        uint32_t a = m.idx[t] + 1, b = m.idx[t + 1] + 1, c = m.idx[t + 2] + 1;
+        out << "f " << a << "//" << a << " " << b << "//" << b << " " << c << "//" << c << "\n";
+    }
+    return true;
+}
+
+static bool writeGLB(const std::string& path, const Mesh& m) {
+    size_t nv = m.pos.size();
+    size_t ni = m.idx.size();
+    if (nv == 0 || ni == 0) return false;
+
+    Vec3 pmin(1e9f, 1e9f, 1e9f), pmax(-1e9f, -1e9f, -1e9f);
+    for (const auto& p : m.pos) {
+        pmin.x = std::min(pmin.x, p.x); pmin.y = std::min(pmin.y, p.y); pmin.z = std::min(pmin.z, p.z);
+        pmax.x = std::max(pmax.x, p.x); pmax.y = std::max(pmax.y, p.y); pmax.z = std::max(pmax.z, p.z);
+    }
+
+    // Build binary buffer: POS (vec3f) | NRM (vec3f) | COL (vec3f linear) | IDX (uint32)
+    size_t posBytes = nv * 3 * sizeof(float);
+    size_t nrmBytes = nv * 3 * sizeof(float);
+    size_t colBytes = nv * 3 * sizeof(float);
+    size_t idxBytes = ni * sizeof(uint32_t);
+
+    size_t posOff = 0;
+    size_t nrmOff = posOff + posBytes;
+    size_t colOff = nrmOff + nrmBytes;
+    size_t idxOff = colOff + colBytes;
+    size_t binLen = idxOff + idxBytes;
+    size_t binPad = (4 - (binLen % 4)) % 4;
+    std::vector<uint8_t> bin(binLen + binPad, 0);
+
+    std::memcpy(bin.data() + posOff, m.pos.data(), posBytes);
+    std::memcpy(bin.data() + nrmOff, m.nrm.data(), nrmBytes);
+    // glTF COLOR_0 expects linear RGB (convert sRGB -> linear)
+    std::vector<Vec3> linCol(nv);
+    auto srgbToLin = [](float c) -> float {
+        return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.2f);
+    };
+    for (size_t i = 0; i < nv; ++i) {
+        linCol[i] = {srgbToLin(m.col[i].x), srgbToLin(m.col[i].y), srgbToLin(m.col[i].z)};
+    }
+    std::memcpy(bin.data() + colOff, linCol.data(), colBytes);
+    std::memcpy(bin.data() + idxOff, m.idx.data(), idxBytes);
+
+    std::ostringstream js;
+    js << "{"
+       << "\"asset\":{\"version\":\"2.0\",\"generator\":\"banana2mesh\"},"
+       << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+       << "\"nodes\":[{\"mesh\":0,\"name\":\"banana2mesh_asset\"}],"
+       << "\"materials\":[{\"name\":\"mat_default\",\"pbrMetallicRoughness\":{\"metallicFactor\":0.15,\"roughnessFactor\":0.55}}],"
+       << "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"COLOR_0\":2},\"indices\":3,\"material\":0}]}],"
+       << "\"buffers\":[{\"byteLength\":" << binLen << "}],"
+       << "\"bufferViews\":["
+       << "{\"buffer\":0,\"byteOffset\":" << posOff << ",\"byteLength\":" << posBytes << ",\"target\":34962},"
+       << "{\"buffer\":0,\"byteOffset\":" << nrmOff << ",\"byteLength\":" << nrmBytes << ",\"target\":34962},"
+       << "{\"buffer\":0,\"byteOffset\":" << colOff << ",\"byteLength\":" << colBytes << ",\"target\":34962},"
+       << "{\"buffer\":0,\"byteOffset\":" << idxOff << ",\"byteLength\":" << idxBytes << ",\"target\":34963}"
+       << "],"
+       << "\"accessors\":["
+       << "{\"bufferView\":0,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\",\"min\":["
+       << pmin.x << "," << pmin.y << "," << pmin.z << "],\"max\":[" << pmax.x << "," << pmax.y << "," << pmax.z << "]},"
+       << "{\"bufferView\":1,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\"},"
+       << "{\"bufferView\":2,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\"},"
+       << "{\"bufferView\":3,\"componentType\":5125,\"count\":" << ni << ",\"type\":\"SCALAR\"}"
+       << "]}";
+
+    std::string jsonStr = js.str();
+    while (jsonStr.size() % 4 != 0) jsonStr.push_back(' ');
+
+    uint32_t totalLen = static_cast<uint32_t>(12 + 8 + jsonStr.size() + 8 + bin.size());
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return false;
+
+    auto writeU32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+    writeU32(0x46546C67); // "glTF"
+    writeU32(2);          // version 2
+    writeU32(totalLen);
+    writeU32(static_cast<uint32_t>(jsonStr.size()));
+    writeU32(0x4E4F534A); // "JSON"
+    out.write(jsonStr.data(), jsonStr.size());
+    writeU32(static_cast<uint32_t>(bin.size()));
+    writeU32(0x004E4942); // "BIN\0"
+    out.write(reinterpret_cast<const char*>(bin.data()), bin.size());
+    return true;
+}
+
+static void keepLargestComponent(Mesh& m, std::ostream& log) {
+    size_t nv = m.pos.size();
+    if (nv == 0 || m.idx.empty()) return;
+    std::vector<std::vector<uint32_t>> adj(nv);
+    for (size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+        uint32_t a = m.idx[t], b = m.idx[t + 1], c = m.idx[t + 2];
+        adj[a].push_back(b); adj[a].push_back(c);
+        adj[b].push_back(a); adj[b].push_back(c);
+        adj[c].push_back(a); adj[c].push_back(b);
+    }
+    std::vector<int32_t> comp(nv, -1);
+    std::vector<uint32_t> q;
+    int32_t bestComp = -1;
+    size_t bestCount = 0;
+    int32_t curComp = 0;
+    for (size_t i = 0; i < nv; ++i) {
+        if (comp[i] != -1) continue;
+        q.clear();
+        q.push_back(static_cast<uint32_t>(i));
+        comp[i] = curComp;
+        for (size_t head = 0; head < q.size(); ++head) {
+            for (uint32_t nb : adj[q[head]]) {
+                if (comp[nb] == -1) {
+                    comp[nb] = curComp;
+                    q.push_back(nb);
+                }
+            }
+        }
+        if (q.size() > bestCount) {
+            bestCount = q.size();
+            bestComp = curComp;
+        }
+        ++curComp;
+    }
+    if (curComp <= 1) return;
+    std::vector<int32_t> remap(nv, -1);
+    std::vector<Vec3> newPos;
+    newPos.reserve(bestCount);
+    for (size_t i = 0; i < nv; ++i) {
+        if (comp[i] == bestComp) {
+            remap[i] = static_cast<int32_t>(newPos.size());
+            newPos.push_back(m.pos[i]);
+        }
+    }
+    std::vector<uint32_t> newIdx;
+    newIdx.reserve(m.idx.size());
+    for (size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+        int32_t a = remap[m.idx[t]], b = remap[m.idx[t + 1]], c = remap[m.idx[t + 2]];
+        if (a >= 0 && b >= 0 && c >= 0) {
+            newIdx.push_back(a); newIdx.push_back(b); newIdx.push_back(c);
+        }
+    }
+    log << "Component cleanup: kept largest of " << curComp << " components ("
+        << newPos.size() << "/" << nv << " verts)\n";
+    m.pos.swap(newPos);
+    m.idx.swap(newIdx);
+}
+
+static void blurSDF3D(std::vector<float>& sdf, int N, int passes = 1) {
+    if (passes <= 0) return;
+    std::vector<float> tmp(sdf.size());
+    auto id = [&](int x, int y, int z) -> size_t {
+        return (static_cast<size_t>(z) * N + y) * N + x;
+    };
+    for (int p = 0; p < passes; ++p) {
+        // X pass
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic)
+        #endif
+        for (int z = 0; z < N; ++z) {
+            for (int y = 0; y < N; ++y) {
+                for (int x = 0; x < N; ++x) {
+                    float a = sdf[id(std::max(0, x - 1), y, z)];
+                    float b = sdf[id(x, y, z)];
+                    float c = sdf[id(std::min(N - 1, x + 1), y, z)];
+                    tmp[id(x, y, z)] = 0.25f * a + 0.5f * b + 0.25f * c;
+                }
+            }
+        }
+        // Y pass
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic)
+        #endif
+        for (int z = 0; z < N; ++z) {
+            for (int y = 0; y < N; ++y) {
+                for (int x = 0; x < N; ++x) {
+                    float a = tmp[id(x, std::max(0, y - 1), z)];
+                    float b = tmp[id(x, y, z)];
+                    float c = tmp[id(x, std::min(N - 1, y + 1), z)];
+                    sdf[id(x, y, z)] = 0.25f * a + 0.5f * b + 0.25f * c;
+                }
+            }
+        }
+        // Z pass
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic)
+        #endif
+        for (int z = 0; z < N; ++z) {
+            for (int y = 0; y < N; ++y) {
+                for (int x = 0; x < N; ++x) {
+                    float a = sdf[id(x, y, std::max(0, z - 1))];
+                    float b = sdf[id(x, y, z)];
+                    float c = sdf[id(x, y, std::min(N - 1, z + 1))];
+                    tmp[id(x, y, z)] = 0.25f * a + 0.5f * b + 0.25f * c;
+                }
+            }
+        }
+        sdf.swap(tmp);
+    }
+}
+
+struct Config {
+    std::string albedoPath;
+    std::string normalPath;
+    std::string depthPath;
+    std::string outPrefix = "output/asset";
+    int grid = 224;
+    float depthCarveWeight = 0.35f;
+    std::string layout = "auto";
+    int sdfBlurPasses = 1;
+    int smoothIters = 4;
+    float relief = 0.003f;
+    bool noObj = false;
+    bool jsonMode = false;
+};
+
+static void printUsage(std::ostream& os) {
+    os << "Usage:\n"
+       << "  banana2mesh --albedo <path> [options]\n\n"
+       << "Options:\n"
+       << "  --albedo <path>              Orthographic RGBA albedo sheet (required)\n"
+       << "  --normal <path|none>         Orthographic camera-space normal sheet (optional)\n"
+       << "  --depth <path|none>          Orthographic depth sheet (optional)\n"
+       << "  --out <prefix>               Output file prefix (default: output/asset)\n"
+       << "  --grid <int>                 Voxel SDF resolution N (default: 224)\n"
+       << "  --depth-carve <float>        Depth carving weight (default: 0.35)\n"
+       << "  --layout <auto|4view|6view>  Sheet layout (default: auto)\n"
+       << "  --sdf-blur <int>             3D Gaussian SDF blur passes (default: 1)\n"
+       << "  --smooth <int>               Taubin smoothing iterations (default: 4)\n"
+       << "  --relief <float>             Normal-guided micro-relief amplitude (default: 0.003; 0 disables)\n"
+       << "  --no-obj                     Skip writing .obj (write .glb only)\n"
+       << "  --json                       Print single JSON summary to stdout (logs to stderr)\n"
+       << "  -h, --help                   Show this help message\n\n"
+       << "Positional fallback:\n"
+       << "  banana2mesh <albedo.png> <normal.png|none> <depth.png|none> [out_prefix] [grid] [depth_carve] [layout]\n";
+}
+
+static bool parseArgs(int argc, char** argv, Config& cfg, bool& showHelp) {
+    showHelp = false;
+    if (argc < 2) {
+        printUsage(std::cerr);
+        return false;
+    }
+
+    std::string firstArg = argv[1];
+    if (firstArg == "-h" || firstArg == "--help") {
+        showHelp = true;
+        return true;
+    }
+
+    // Positional fallback if first argument does not start with '-'
+    if (!firstArg.empty() && firstArg[0] != '-') {
+        cfg.albedoPath = argv[1];
+        if (argc >= 3) cfg.normalPath = argv[2];
+        if (argc >= 4) cfg.depthPath  = argv[3];
+        if (argc >= 5) cfg.outPrefix  = argv[4];
+        if (argc >= 6) cfg.grid       = std::stoi(argv[5]);
+        if (argc >= 7) cfg.depthCarveWeight = std::stof(argv[6]);
+        if (argc >= 8) cfg.layout     = argv[7];
+    } else {
+        auto needVal = [&](int& i, const std::string& flag) -> const char* {
+            if (i + 1 >= argc) {
+                std::cerr << "Missing value for " << flag << "\n";
+                return nullptr;
+            }
+            return argv[++i];
+        };
+
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "-h" || arg == "--help") {
+                showHelp = true;
+                return true;
+            } else if (arg == "--albedo") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.albedoPath = v;
+            } else if (arg == "--normal") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.normalPath = v;
+            } else if (arg == "--depth") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.depthPath = v;
+            } else if (arg == "--out") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.outPrefix = v;
+            } else if (arg == "--grid") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.grid = std::stoi(v);
+            } else if (arg == "--depth-carve") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.depthCarveWeight = std::stof(v);
+            } else if (arg == "--layout") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.layout = v;
+            } else if (arg == "--sdf-blur") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.sdfBlurPasses = std::stoi(v);
+            } else if (arg == "--smooth") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.smoothIters = std::stoi(v);
+            } else if (arg == "--relief") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.relief = std::stof(v);
+            } else if (arg == "--no-obj") {
+                cfg.noObj = true;
+            } else if (arg == "--json") {
+                cfg.jsonMode = true;
+            } else {
+                std::cerr << "Unknown argument: " << arg << "\n";
+                return false;
+            }
+        }
+    }
+
+    if (cfg.albedoPath.empty()) {
+        std::cerr << "Error: --albedo <path> is required.\n";
+        return false;
+    }
+    if (cfg.grid < 16) {
+        std::cerr << "Error: --grid must be >= 16.\n";
+        return false;
+    }
+    if (cfg.layout != "auto" && cfg.layout != "4view" && cfg.layout != "6view") {
+        std::cerr << "Error: --layout must be auto, 4view, or 6view.\n";
+        return false;
+    }
+    cfg.sdfBlurPasses = std::max(0, cfg.sdfBlurPasses);
+    cfg.smoothIters = std::max(0, cfg.smoothIters);
+    cfg.relief = std::max(0.0f, cfg.relief);
+    return true;
+}
+
+int main(int argc, char** argv) {
+    auto tStart = std::chrono::steady_clock::now();
+
+    Config cfg;
+    bool showHelp = false;
+    try {
+        if (!parseArgs(argc, argv, cfg, showHelp)) {
+            return 1;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "Argument parse error: " << e.what() << "\n";
+        return 1;
+    }
+    if (showHelp) {
+        printUsage(std::cout);
+        return 0;
+    }
+
+    std::ostream& log = cfg.jsonMode ? std::cerr : std::cout;
+
+    const bool useNormal = !isNonePath(cfg.normalPath);
+    const bool useDepth  = !isNonePath(cfg.depthPath);
+
+    ImageRGBA albSheet, nrmSheet, depSheet;
+    if (!albSheet.load(cfg.albedoPath)) return 1;
+    if (useNormal && !nrmSheet.load(cfg.normalPath)) return 1;
+    if (useDepth && !depSheet.load(cfg.depthPath)) return 1;
+
+    bool is6View = (cfg.layout == "6view") ||
+                   (cfg.layout == "auto" && albSheet.w > int(albSheet.h * 1.25f));
+    int cols = is6View ? 3 : 2;
+    int rows = 2;
+    int numViews = is6View ? 6 : 4;
+    int qw = albSheet.w / cols, qh = albSheet.h / rows;
+    int nqw = useNormal ? (nrmSheet.w / cols) : 0;
+    int nqh = useNormal ? (nrmSheet.h / rows) : 0;
+    int dqw = useDepth  ? (depSheet.w / cols) : 0;
+    int dqh = useDepth  ? (depSheet.h / rows) : 0;
+
+    log << "Loaded " << cols << "x" << rows << " (" << numViews << "-view) albedo ("
+        << albSheet.w << "x" << albSheet.h << "), tile=" << qw << "x" << qh
+        << " [normal=" << (useNormal ? "on" : "off")
+        << ", depth=" << (useDepth ? "on" : "off") << "]\n";
+
+    struct ViewSpec { const char* name; int qx, qy; Vec3 right, up, toward; };
+    const ViewSpec specs4[4] = {
+        {"Front", 0, 0, { 1, 0, 0}, {0, 1,  0}, { 0, 0,  1}},
+        {"Right", 1, 0, { 0, 0,-1}, {0, 1,  0}, { 1, 0,  0}},
+        {"Back",  0, 1, {-1, 0, 0}, {0, 1,  0}, { 0, 0, -1}},
+        {"Top",   1, 1, { 1, 0, 0}, {0, 0, -1}, { 0, 1,  0}},
+    };
+    const ViewSpec specs6[6] = {
+        {"Front",  0, 0, { 1, 0, 0}, {0, 1,  0}, { 0, 0,  1}},
+        {"Right",  1, 0, { 0, 0,-1}, {0, 1,  0}, { 1, 0,  0}},
+        {"Back",   2, 0, {-1, 0, 0}, {0, 1,  0}, { 0, 0, -1}},
+        {"Left",   0, 1, { 0, 0, 1}, {0, 1,  0}, {-1, 0,  0}},
+        {"Top",    1, 1, { 1, 0, 0}, {0, 0, -1}, { 0, 1,  0}},
+        {"Bottom", 2, 1, { 1, 0, 0}, {0, 0,  1}, { 0,-1,  0}},
+    };
+    const ViewSpec* specs = is6View ? specs6 : specs4;
+
+    std::vector<OrthoView> views(numViews);
+    for (int i = 0; i < numViews; ++i) {
+        views[i].name = specs[i].name;
+        views[i].right = specs[i].right;
+        views[i].up = specs[i].up;
+        views[i].toward = specs[i].toward;
+        views[i].albedo = albSheet.crop(specs[i].qx * qw, specs[i].qy * qh, qw, qh);
+        if (useNormal) {
+            views[i].normalImg = nrmSheet.crop(specs[i].qx * nqw, specs[i].qy * nqh, nqw, nqh);
+        }
+        if (useDepth) {
+            views[i].depthImg = depSheet.crop(specs[i].qx * dqw, specs[i].qy * dqh, dqw, dqh);
+        }
+        views[i].buildMaskAndSDF();
+        log << "  View " << views[i].name << ": bbox=(" << views[i].x0 << "," << views[i].y0
+            << ")-(" << views[i].x1 << "," << views[i].y1 << ") size="
+            << (views[i].x1 - views[i].x0 + 1) << "x" << (views[i].y1 - views[i].y0 + 1) << "\n";
+    }
+
+    int N = cfg.grid;
+    float maxExtentPx = static_cast<float>(std::max({
+        views[0].x1 - views[0].x0 + 1,
+        views[0].y1 - views[0].y0 + 1,
+        views[1].x1 - views[1].x0 + 1
+    }));
+    float pxPerWorld = maxExtentPx / 1.80f; // fits cleanly inside [-0.90, 0.90]^3
+    float worldPerPx = 1.0f / pxPerWorld;
+    log << "World calibration: pxPerWorld=" << pxPerWorld << ", grid=" << N << "^3\n";
+
+    // Step 1: Evaluate Visual Hull SDF on N^3 grid in [-1, 1]^3
+    std::vector<float> sdf(static_cast<size_t>(N) * N * N, 1.0f);
+    auto gridCoord = [&](int i) -> float { return -1.0f + 2.0f * (float(i) / float(N - 1)); };
+    auto idx3 = [&](int x, int y, int z) -> size_t {
+        return (static_cast<size_t>(z) * N + y) * N + x;
+    };
+
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic)
+    #endif
+    for (int iz = 0; iz < N; ++iz) {
+        float wz = gridCoord(iz);
+        for (int iy = 0; iy < N; ++iy) {
+            float wy = gridCoord(iy);
+            for (int ix = 0; ix < N; ++ix) {
+                float wx = gridCoord(ix);
+                Vec3 p(wx, wy, wz);
+                float maxSdf = -1e9f;
+                for (int v = 0; v < numViews; ++v) {
+                    float u, vv, z;
+                    views[v].project(p, pxPerWorld, u, vv, z);
+                    float dWorld = views[v].sampleSDFPx(u, vv) * worldPerPx;
+                    if (dWorld > maxSdf) maxSdf = dWorld;
+                }
+                sdf[idx3(ix, iy, iz)] = maxSdf;
+            }
+        }
+    }
+
+    // Step 2: Calibrate each view's affine depth map against the Visual Hull front surface
+    if (useDepth && cfg.depthCarveWeight > 0.0f) {
+        for (int v = 0; v < numViews; ++v) {
+            if (!views[v].hasDepth) continue;
+            // Collect (depth01, hull_front_z) samples on interior pixels
+            std::vector<float> dSamples, zSamples;
+            int stepPx = 4;
+            for (int py = views[v].y0 + 4; py <= views[v].y1 - 4; py += stepPx) {
+                for (int px = views[v].x0 + 4; px <= views[v].x1 - 4; px += stepPx) {
+                    if (views[v].sdfPx[static_cast<size_t>(py) * qw + px] > -6.0f) continue; // away from rim
+                    // Raymarch along -toward from +0.95 to -0.95 to find Visual Hull front hit
+                    float wu = (float(px) - views[v].cx) * worldPerPx;
+                    float wv = (views[v].cy - float(py)) * worldPerPx;
+                    Vec3 base = views[v].right * wu + views[v].up * wv;
+                    for (float t = 0.95f; t >= -0.95f; t -= 0.01f) {
+                        Vec3 p = base + views[v].toward * t;
+                        int ix = std::clamp(int((p.x + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
+                        int iy = std::clamp(int((p.y + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
+                        int iz = std::clamp(int((p.z + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
+                        if (sdf[idx3(ix, iy, iz)] <= 0.0f) {
+                            dSamples.push_back(views[v].sampleDepth01(float(px), float(py)));
+                            zSamples.push_back(t);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (dSamples.size() > 50) {
+                auto pct = [](std::vector<float> a, float p) -> float {
+                    size_t k = static_cast<size_t>(std::clamp(p, 0.0f, 1.0f) * (a.size() - 1));
+                    std::nth_element(a.begin(), a.begin() + k, a.end());
+                    return a[k];
+                };
+                float dLo = pct(dSamples, 0.15f), dHi = pct(dSamples, 0.95f);
+                float zLo = pct(zSamples, 0.15f), zHi = pct(zSamples, 0.95f);
+                if (dHi - dLo > 0.05f) {
+                    views[v].depthScale = (zHi - zLo) / (dHi - dLo);
+                    views[v].depthBias  = zHi - views[v].depthScale * dHi;
+                    log << "  Depth calibrated (" << views[v].name << "): scale="
+                        << views[v].depthScale << ", bias=" << views[v].depthBias
+                        << " (n=" << dSamples.size() << ")\n";
+                }
+            }
+        }
+
+        // Gradient-gated depth carving: carves spherical/concave curvature all the way to silhouette
+        // while suppressing sharp occlusion-jump edges (e.g., spout overlapping body in Right view)
+        const float tol = 0.025f;
+        const float depthCarveWeight = cfg.depthCarveWeight;
+        auto smoothstep = [](float e0, float e1, float x) -> float {
+            float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+            return t * t * (3.0f - 2.0f * t);
+        };
+
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic)
+        #endif
+        for (int iz = 0; iz < N; ++iz) {
+            float wz = gridCoord(iz);
+            for (int iy = 0; iy < N; ++iy) {
+                float wy = gridCoord(iy);
+                for (int ix = 0; ix < N; ++ix) {
+                    size_t id = idx3(ix, iy, iz);
+                    if (sdf[id] > 0.08f) continue;
+                    Vec3 p(gridCoord(ix), wy, wz);
+                    float s = sdf[id];
+                    for (int v = 0; v < numViews; ++v) {
+                        if (views[v].depthScale <= 0.0f) continue;
+                        float u, vv, z;
+                        views[v].project(p, pxPerWorld, u, vv, z);
+                        float d2d = views[v].sampleSDFPx(u, vv);
+                        if (d2d > 0.5f) continue;
+                        float d01 = views[v].sampleDepth01(u, vv);
+                        // Estimate local depth gradient to avoid carving across occlusion discontinuities
+                        float gx = views[v].sampleDepth01(u + 3.0f, vv) - views[v].sampleDepth01(u - 3.0f, vv);
+                        float gy = views[v].sampleDepth01(u, vv + 3.0f) - views[v].sampleDepth01(u, vv - 3.0f);
+                        float grad = std::sqrt(gx * gx + gy * gy);
+                        float gradW = 1.0f - smoothstep(0.05f, 0.16f, grad);
+                        float rimW = smoothstep(0.5f, -3.5f, d2d);
+                        float w = gradW * rimW;
+                        if (w <= 1e-4f) continue;
+                        float zPred = views[v].depthScale * d01 + views[v].depthBias;
+                        float excess = (z - (zPred + tol)) * depthCarveWeight * w;
+                        if (excess > s) s = excess;
+                    }
+                    sdf[id] = s;
+                }
+            }
+        }
+    }
+
+    // Separable 3D Gaussian smoothing on SDF to eliminate micro-slivers
+    blurSDF3D(sdf, N, cfg.sdfBlurPasses);
+
+    // Step 3: Watertight Surface Nets Extraction
+    Mesh mesh;
+    int C = N - 1;
+    std::vector<int32_t> cellVert(static_cast<size_t>(C) * C * C, -1);
+    auto cellIdx = [&](int x, int y, int z) -> size_t {
+        return (static_cast<size_t>(z) * C + y) * C + x;
+    };
+
+    static const int cornerOff[8][3] = {
+        {0,0,0},{1,0,0},{0,1,0},{1,1,0},{0,0,1},{1,0,1},{0,1,1},{1,1,1}
+    };
+    static const int edges[12][2] = {
+        {0,1},{2,3},{4,5},{6,7},
+        {0,2},{1,3},{4,6},{5,7},
+        {0,4},{1,5},{2,6},{3,7}
+    };
+
+    for (int cz = 0; cz < C; ++cz) {
+        for (int cy = 0; cy < C; ++cy) {
+            for (int cx = 0; cx < C; ++cx) {
+                float val[8];
+                int negCount = 0;
+                for (int c = 0; c < 8; ++c) {
+                    val[c] = sdf[idx3(cx + cornerOff[c][0], cy + cornerOff[c][1], cz + cornerOff[c][2])];
+                    if (val[c] < 0.0f) ++negCount;
+                }
+                if (negCount == 0 || negCount == 8) continue;
+
+                Vec3 sum(0, 0, 0);
+                int crossCnt = 0;
+                for (int e = 0; e < 12; ++e) {
+                    int a = edges[e][0], b = edges[e][1];
+                    if ((val[a] < 0.0f) == (val[b] < 0.0f)) continue;
+                    float t = val[a] / (val[a] - val[b]);
+                    Vec3 pa(gridCoord(cx + cornerOff[a][0]), gridCoord(cy + cornerOff[a][1]), gridCoord(cz + cornerOff[a][2]));
+                    Vec3 pb(gridCoord(cx + cornerOff[b][0]), gridCoord(cy + cornerOff[b][1]), gridCoord(cz + cornerOff[b][2]));
+                    sum += pa + (pb - pa) * t;
+                    ++crossCnt;
+                }
+                if (crossCnt > 0) {
+                    cellVert[cellIdx(cx, cy, cz)] = static_cast<int32_t>(mesh.pos.size());
+                    mesh.pos.push_back(sum * (1.0f / float(crossCnt)));
+                }
+            }
+        }
+    }
+
+    auto emitQuad = [&](int32_t a, int32_t b, int32_t c, int32_t d, bool flip) {
+        if (a < 0 || b < 0 || c < 0 || d < 0) return;
+        if (!flip) {
+            mesh.idx.push_back(a); mesh.idx.push_back(b); mesh.idx.push_back(c);
+            mesh.idx.push_back(a); mesh.idx.push_back(c); mesh.idx.push_back(d);
+        } else {
+            mesh.idx.push_back(a); mesh.idx.push_back(d); mesh.idx.push_back(c);
+            mesh.idx.push_back(a); mesh.idx.push_back(c); mesh.idx.push_back(b);
+        }
+    };
+
+    // Emit quads across sign-changing interior grid edges with provably outward CCW winding
+    for (int z = 1; z < N - 1; ++z) {
+        for (int y = 1; y < N - 1; ++y) {
+            for (int x = 1; x < N - 1; ++x) {
+                bool s0 = sdf[idx3(x, y, z)] < 0.0f;
+                // X-edge: (x,y,z) -> (x+1,y,z)
+                if (x < C) {
+                    bool sx = sdf[idx3(x + 1, y, z)] < 0.0f;
+                    if (s0 != sx) {
+                        emitQuad(cellVert[cellIdx(x, y - 1, z - 1)],
+                                 cellVert[cellIdx(x, y,     z - 1)],
+                                 cellVert[cellIdx(x, y,     z    )],
+                                 cellVert[cellIdx(x, y - 1, z    )], !s0);
+                    }
+                }
+                // Y-edge: (x,y,z) -> (x,y+1,z)
+                if (y < C) {
+                    bool sy = sdf[idx3(x, y + 1, z)] < 0.0f;
+                    if (s0 != sy) {
+                        emitQuad(cellVert[cellIdx(x - 1, y, z - 1)],
+                                 cellVert[cellIdx(x - 1, y, z    )],
+                                 cellVert[cellIdx(x,     y, z    )],
+                                 cellVert[cellIdx(x,     y, z - 1)], !s0);
+                    }
+                }
+                // Z-edge: (x,y,z) -> (x,y,z+1)
+                if (z < C) {
+                    bool sz = sdf[idx3(x, y, z + 1)] < 0.0f;
+                    if (s0 != sz) {
+                        emitQuad(cellVert[cellIdx(x - 1, y - 1, z)],
+                                 cellVert[cellIdx(x,     y - 1, z)],
+                                 cellVert[cellIdx(x,     y,     z)],
+                                 cellVert[cellIdx(x - 1, y,     z)], !s0);
+                    }
+                }
+            }
+        }
+    }
+
+    log << "Surface Nets extracted: " << mesh.pos.size() << " vertices, " << mesh.idx.size() / 3 << " triangles\n";
+
+    // Step 3.5: Keep only the largest connected component (remove floating micro-specks)
+    keepLargestComponent(mesh, log);
+
+    // Step 4: Taubin Shrinkage-Free Smoothing
+    taubinSmooth(mesh, cfg.smoothIters, 0.45f, -0.47f);
+    computeVertexNormals(mesh);
+
+    // Step 5: Occlusion-Aware Multi-View Albedo Projection & Optional Normal Map Fusion
+    for (int v = 0; v < numViews; ++v) {
+        rasterizeViewZBuffer(views[v], mesh, pxPerWorld);
+    }
+
+    size_t nv = mesh.pos.size();
+    mesh.col.resize(nv, Vec3(0.5f, 0.5f, 0.5f));
+    std::vector<Vec3> fusedNormals(nv);
+
+    const float zEps = 0.045f; // visibility tolerance in world units
+
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic)
+    #endif
+    for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+        size_t idx = static_cast<size_t>(i);
+        const Vec3& p = mesh.pos[idx];
+        const Vec3& ng = mesh.nrm[idx];
+
+        Vec3 colAcc(0, 0, 0);
+        float colW = 0.0f;
+        Vec3 nrmAcc = ng * 0.35f; // geometric anchor
+        float nrmW = 0.35f;
+
+        for (int v = 0; v < numViews; ++v) {
+            float cosA = dot(ng, views[v].toward);
+            if (cosA <= 0.05f) continue;
+
+            float u, vv, z;
+            views[v].project(p, pxPerWorld, u, vv, z);
+            int ix = std::clamp(int(std::round(u)), 0, qw - 1);
+            int iy = std::clamp(int(std::round(vv)), 0, qh - 1);
+
+            // Check visibility against rasterized mesh Z-buffer
+            float zBuf = views[v].meshZBuf[static_cast<size_t>(iy) * qw + ix];
+            if (z < zBuf - zEps) continue;
+
+            // Check inside silhouette (avoid sampling transparent fringe)
+            if (views[v].sampleSDFPx(u, vv) > 0.5f) continue;
+
+            float wC = std::pow(cosA, 4.0f);
+            colAcc += views[v].albedo.sampleRGBBilinear(u, vv) * wC;
+            colW += wC;
+
+            if (useNormal && views[v].hasNormal) {
+                float wN = std::pow(cosA, 3.0f);
+                Vec3 wn = views[v].sampleWorldNormal(u, vv);
+                if (dot(wn, ng) > 0.0f) {
+                    nrmAcc += wn * wN;
+                    nrmW += wN;
+                }
+            }
+        }
+
+        if (colW > 1e-6f) {
+            mesh.col[idx] = colAcc * (1.0f / colW);
+        } else {
+            float bestDot = -2.0f;
+            int bestV = 0;
+            for (int v = 0; v < numViews; ++v) {
+                float d = dot(ng, views[v].toward);
+                if (d > bestDot) { bestDot = d; bestV = v; }
+            }
+            float u, vv, z;
+            views[bestV].project(p, pxPerWorld, u, vv, z);
+            mesh.col[idx] = views[bestV].albedo.sampleRGBBilinear(u, vv);
+        }
+
+        if (useNormal) {
+            fusedNormals[idx] = normalize(nrmAcc * (1.0f / std::max(nrmW, 1e-6f)));
+        } else {
+            fusedNormals[idx] = ng;
+        }
+    }
+
+    // Step 5.5: Subtle Normal-Guided Micro-Relief (when normal map is present and --relief > 0)
+    if (useNormal && cfg.relief > 0.0f) {
+        applyNormalMicroRelief(mesh, mesh.nrm, fusedNormals, cfg.relief);
+    }
+
+    mesh.nrm.swap(fusedNormals);
+
+    // Ensure output parent directory exists
+    std::filesystem::path outPath(cfg.outPrefix);
+    if (outPath.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(outPath.parent_path(), ec);
+    }
+
+    std::string objPath = cfg.outPrefix + ".obj";
+    std::string glbPath = cfg.outPrefix + ".glb";
+
+    if (!cfg.noObj) {
+        if (!writeOBJ(objPath, mesh)) {
+            std::cerr << "Failed to write OBJ: " << objPath << "\n";
+            return 1;
+        }
+        log << "Wrote OBJ: " << objPath << "\n";
+    }
+    if (!writeGLB(glbPath, mesh)) {
+        std::cerr << "Failed to write GLB: " << glbPath << "\n";
+        return 1;
+    }
+    log << "Wrote GLB: " << glbPath << "\n";
+
+    auto tEnd = std::chrono::steady_clock::now();
+    int64_t elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(tEnd - tStart).count();
+
+    if (cfg.jsonMode) {
+        std::cout << "{"
+                  << "\"vertices\":" << mesh.pos.size() << ","
+                  << "\"triangles\":" << (mesh.idx.size() / 3) << ","
+                  << "\"views\":" << numViews << ","
+                  << "\"grid\":" << N << ","
+                  << "\"elapsed_ms\":" << elapsedMs << ","
+                  << "\"glb\":\"" << jsonEscape(glbPath) << "\","
+                  << "\"obj\":";
+        if (cfg.noObj) {
+            std::cout << "null";
+        } else {
+            std::cout << "\"" << jsonEscape(objPath) << "\"";
+        }
+        std::cout << "}\n";
+    } else {
+        log << "Done in " << elapsedMs << " ms.\n";
+    }
+
+    return 0;
+}

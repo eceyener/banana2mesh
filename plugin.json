@@ -1,0 +1,14 @@
+{
+  "name": "banana2mesh",
+  "displayName": "Banana2Mesh",
+  "version": "0.2.0",
+  "description": "Zero-GPU, zero-3D-neural-weight text-to-3D mesh generator powered by frontier 2D multimodal orthographic views and deterministic C++20 Surface Nets.",
+  "skills": [
+    "skills/banana2mesh"
+  ],
+  "suggestedPrompts": [
+    "Generate a stylized medieval bronze crystal lantern as a 3D GLB mesh using the high preset",
+    "Estimate the cost of generating a 3D sci-fi helmet in ultra quality with banana2mesh",
+    "Reconstruct an offline orthographic albedo, normal, and depth sheet into a 3D mesh"
+  ]
+}

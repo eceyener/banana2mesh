@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "banana2mesh"
+version = "0.2.0"
+description = "Text-to-3D asset pipeline: multi-view orthographic Albedo/Normal/Depth generation + deterministic C++20 Surface Nets mesh reconstruction."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Banana2Mesh Contributors"},
+]
+keywords = ["3d", "mesh", "glb", "obj", "gemini", "nano-banana", "surface-nets", "ai-agent"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+]
+dependencies = [
+    "google-genai>=1.0.0",
+    "keyring>=25.0.0",
+    "Pillow>=10.0.0",
+]
+
+[project.scripts]
+banana2mesh = "banana2mesh.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

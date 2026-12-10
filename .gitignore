@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+*.egg-info/
+dist/
+.pytest_cache/
+
+# C++ / CMake build artifacts
+build/
+cpp/*.exe
+cpp/banana2mesh
+
+# Generated assets & local experiments
+output/
+experiments/
+
+# Environment & secrets
+.env
+.env.*
+
+# OS metadata
+.DS_Store
+Thumbs.db
