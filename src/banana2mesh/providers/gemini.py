@@ -24,43 +24,41 @@ def _decode_bytes(data: Any) -> Optional[bytes]:
 
 
 def _extract_interaction_image_bytes(interaction: Any) -> bytes:
-    """Extract PNG image bytes from a v1beta interactions.create response."""
-    outputs = getattr(interaction, "outputs", None)
-    if outputs is None and isinstance(interaction, dict):
-        outputs = interaction.get("outputs")
-    for item in outputs or []:
-        if isinstance(item, dict):
-            item_type = str(item.get("type", "")).lower()
-            mime = str(item.get("mime_type", "")).lower()
-            if item_type == "image" or mime.startswith("image/"):
-                raw = _decode_bytes(item.get("data"))
-                if raw:
-                    return raw
-            inline = item.get("inline_data")
-            if isinstance(inline, dict):
-                raw = _decode_bytes(inline.get("data"))
-                if raw:
-                    return raw
-        else:
-            item_type = str(getattr(item, "type", "")).lower()
-            mime = str(getattr(item, "mime_type", "")).lower()
-            if item_type == "image" or mime.startswith("image/"):
-                raw = _decode_bytes(getattr(item, "data", None))
-                if raw:
-                    return raw
-            inline = getattr(item, "inline_data", None)
-            if inline is not None:
-                raw = _decode_bytes(getattr(inline, "data", None))
-                if raw:
-                    return raw
-            # Some SDK versions wrap parts under content
-            content = getattr(item, "content", None)
-            for part in getattr(content, "parts", None) or []:
-                p_inline = getattr(part, "inline_data", None)
-                if p_inline is not None:
-                    raw = _decode_bytes(getattr(p_inline, "data", None))
-                    if raw:
-                        return raw
+    """Extract PNG image bytes from a v1beta interactions.create response (supports outputs, output_image, and steps[].content)."""
+    def _get(obj: Any, key: str) -> Any:
+        return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+    out_img = _get(interaction, "output_image")
+    if out_img is not None:
+        raw = _decode_bytes(_get(out_img, "data"))
+        if raw:
+            return raw
+
+    candidates: list[Any] = []
+    for attr in ("outputs", "steps"):
+        for item in _get(interaction, attr) or []:
+            candidates.append(item)
+            content = _get(item, "content")
+            if isinstance(content, list):
+                candidates.extend(content)
+            elif content is not None:
+                parts = _get(content, "parts")
+                if isinstance(parts, list):
+                    candidates.extend(parts)
+
+    for item in candidates:
+        item_type = str(_get(item, "type") or "").lower()
+        mime = str(_get(item, "mime_type") or "").lower()
+        if item_type == "image" or mime.startswith("image/") or (not item_type and not mime):
+            raw = _decode_bytes(_get(item, "data"))
+            if raw:
+                return raw
+        inline = _get(item, "inline_data")
+        if inline is not None:
+            raw = _decode_bytes(_get(inline, "data"))
+            if raw:
+                return raw
+
     raise RuntimeError("Gemini interactions response did not contain image bytes.")
 
 

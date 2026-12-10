@@ -10,6 +10,7 @@ from banana2mesh.providers.base import ImageProvider
 from banana2mesh.providers.gemini import (
     DEFAULT_GEMINI_MODEL,
     _extract_generate_content_image_bytes,
+    _extract_interaction_image_bytes,
 )
 
 def resolve_omni_root() -> Optional[Path]:
@@ -49,7 +50,6 @@ class OmniToolkitProvider(ImageProvider):
             sys.path.insert(0, str(root))
 
         from omni_media.backends import BackendType, TierMode, create_genai_client
-        from omni_media.pipelines import _extract_interaction_media_bytes
 
         resolved = create_genai_client(
             backend=BackendType.STUDIO,
@@ -57,7 +57,6 @@ class OmniToolkitProvider(ImageProvider):
             model_name=self.model,
         )
         self._client = resolved.client
-        self._extract_interaction_media_bytes = _extract_interaction_media_bytes
 
     def generate_albedo(
         self,
@@ -82,10 +81,7 @@ class OmniToolkitProvider(ImageProvider):
             generation_config={"thinking_level": thinking_level},
             response_format=response_format,
         )
-        data = self._extract_interaction_media_bytes(interaction, expect_svg=False)
-        if not data:
-            raise RuntimeError("omni-toolkit did not return Albedo PNG bytes.")
-        return bytes(data)
+        return _extract_interaction_image_bytes(interaction)
 
     def generate_conditioned(
         self,
