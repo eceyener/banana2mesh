@@ -79,6 +79,37 @@ Then open **Banana2Mesh Studio** directly in Antigravity's side pane (`sidecar:/
 
 ---
 
+## Install via AI Agent (Automated Setup Instructions)
+
+> **For Users:** Paste `https://github.com/eceyener/banana2mesh` to your AI coding agent (Antigravity, Claude Code, Codex, Cursor) and say: *"Install and set up banana2mesh for me."*
+
+**For AI Agents executing installation:**
+1. **Clone & install Python dependencies (isolated `.venv`):**
+   ```bash
+   git clone https://github.com/eceyener/banana2mesh.git
+   cd banana2mesh
+   uv sync
+   ```
+2. **Build the native C++20 Surface Nets binary:**
+   ```bash
+   uv run banana2mesh build-cpp
+   ```
+   Verify `cpp/banana2mesh.exe` (Windows) or `cpp/banana2mesh` (macOS/Linux) exists and runs `uv run banana2mesh presets --json`.
+3. **Install the Antigravity UI Sidecar + Skill plugin (if `~/.gemini/config/plugins/` exists):**
+   - Create a **real directory** at `~/.gemini/config/plugins/banana2mesh/` (**do NOT use a Windows NTFS junction `mklink /J`**, as Antigravity's plugin scanner skips reparse points).
+   - Copy `plugin.json`, `skills/banana2mesh/SKILL.md`, `rules/AGENTS.md`, `sidecars/banana2mesh_studio/sidecar.json`, and `sidecars/banana2mesh_studio/run.py` into `~/.gemini/config/plugins/banana2mesh/`.
+   - In the installed `sidecars/banana2mesh_studio/run.py`, set `REPO_ROOT` to the absolute path of the cloned `banana2mesh` repository (or set `BANANA2MESH_REPO`). `run.py` automatically re-execs under `.venv`'s Python interpreter.
+4. **Verify credentials (never ask the user to paste raw API keys in chat):**
+   ```bash
+   uv run banana2mesh auth status --json
+   ```
+   If no provider is configured, instruct the user to run `uv run banana2mesh auth set gemini` (or `openrouter`) in their terminal to store the key securely in their OS Keyring.
+5. **Confirm setup & open Studio:**
+   - Run a zero-cost dry run: `uv run banana2mesh gen "a stylized bronze lantern" --preset standard --dry-run --json`
+   - In Antigravity, present `[banana2mesh](customization://banana2mesh)` (toggle off/on once if newly added) and `[Banana2Mesh Studio](sidecar://banana2mesh/banana2mesh_studio/ui.html)` so the user can open the 3D side pane immediately.
+
+---
+
 ## Provider Adapters
 
 | Provider | Description |
