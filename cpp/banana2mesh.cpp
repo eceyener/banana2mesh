@@ -650,14 +650,12 @@ static void keepLargestComponent(Mesh& m, std::ostream& log) {
 
 static void blurSDF3D(std::vector<float>& sdf, int N, int passes = 1) {
     if (passes <= 0) return;
-    const float voxelSize = 2.0f / float(N - 1);
-    const float thinThresh = -2.5f * voxelSize;
-    std::vector<float> orig = sdf;
     std::vector<float> tmp(sdf.size());
     auto id = [&](int x, int y, int z) -> size_t {
         return (static_cast<size_t>(z) * N + y) * N + x;
     };
     for (int p = 0; p < passes; ++p) {
+        // Gentle [0.20, 0.60, 0.20] separable binomial kernel: smooths slivers/staircasing without eroding thin tips
         // X pass
         #ifdef _OPENMP
         #pragma omp parallel for schedule(dynamic)
@@ -668,7 +666,7 @@ static void blurSDF3D(std::vector<float>& sdf, int N, int passes = 1) {
                     float a = sdf[id(std::max(0, x - 1), y, z)];
                     float b = sdf[id(x, y, z)];
                     float c = sdf[id(std::min(N - 1, x + 1), y, z)];
-                    tmp[id(x, y, z)] = 0.25f * a + 0.5f * b + 0.25f * c;
+                    tmp[id(x, y, z)] = 0.20f * a + 0.60f * b + 0.20f * c;
                 }
             }
         }
@@ -682,7 +680,7 @@ static void blurSDF3D(std::vector<float>& sdf, int N, int passes = 1) {
                     float a = tmp[id(x, std::max(0, y - 1), z)];
                     float b = tmp[id(x, y, z)];
                     float c = tmp[id(x, std::min(N - 1, y + 1), z)];
-                    sdf[id(x, y, z)] = 0.25f * a + 0.5f * b + 0.25f * c;
+                    sdf[id(x, y, z)] = 0.20f * a + 0.60f * b + 0.20f * c;
                 }
             }
         }
@@ -696,21 +694,11 @@ static void blurSDF3D(std::vector<float>& sdf, int N, int passes = 1) {
                     float a = sdf[id(x, y, std::max(0, z - 1))];
                     float b = sdf[id(x, y, z)];
                     float c = sdf[id(x, y, std::min(N - 1, z + 1))];
-                    tmp[id(x, y, z)] = 0.25f * a + 0.5f * b + 0.25f * c;
+                    tmp[id(x, y, z)] = 0.20f * a + 0.60f * b + 0.20f * c;
                 }
             }
         }
         sdf.swap(tmp);
-    }
-    // Thickness-preserving guard: prevent Gaussian blur from eroding razor-thin tips/blades
-    #ifdef _OPENMP
-    #pragma omp parallel for schedule(static)
-    #endif
-    for (int64_t i = 0; i < static_cast<int64_t>(sdf.size()); ++i) {
-        float o = orig[static_cast<size_t>(i)];
-        if (o < 0.0f && o > thinThresh) {
-            sdf[static_cast<size_t>(i)] = std::min(sdf[static_cast<size_t>(i)], o * 0.70f);
-        }
     }
 }
 
