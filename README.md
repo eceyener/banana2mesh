@@ -1,6 +1,6 @@
-# Banana2Mesh
+# Banana2Mesh - Use Gemini Nano Banana to create 3D assets
 
-**Use Gemini Nano Banana 3 to create 3D assets (`.glb` & `.obj`) — no GPU and no 3D AI model required.**
+**No GPU. No 3D AI model required.** Turn text prompts into `.glb` and `.obj` 3D meshes using Gemini Nano Banana 3 and a fast deterministic C++20 engine.
 
 Banana2Mesh asks a 2D image model (like **Google Gemini Nano Banana 3**) for aligned orthographic views (**Albedo**, **Normal Map**, **Depth Map**) and turns them into a watertight, textured 3D mesh on your CPU in ~1–2 seconds using a standalone C++20 engine.
 
@@ -121,10 +121,10 @@ Then open **Banana2Mesh Studio** directly in Antigravity's side pane (`sidecar:/
 
 ---
 
-## What Works Best (and Current Limits)
+## What Works Best & Current Limitations (v0.2)
 
 - **Great at:** Hero props, helmets, armor, weapons, furniture, pottery, stylized characters, vehicles, architectural pieces.
-- **Not ideal for:** Wispy hair/fur, transparent refractive glass, or deep hollow interiors invisible from outside orthographic cameras.
+- **Current limitations *(planned for future updates)*:** Very thin wispy hair/fur, transparent refractive glass, and deeply occluded hollow interiors that aren't visible from the 6 orthographic views. Additional views, UV/texture baking, and mesh decimation are on the roadmap.
 
 ## License
 
