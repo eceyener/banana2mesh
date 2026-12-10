@@ -63,14 +63,14 @@ uv run banana2mesh reconstruct --albedo output/knight_helmet/albedo.png \
 
 Banana2Mesh ships as a native **Antigravity Sidecar UI + Skill plugin** (`plugin.json` + `sidecars/banana2mesh_studio/` + `skills/banana2mesh/SKILL.md`) — zero MCP server required.
 
-Link or copy this folder into `~/.gemini/config/plugins/banana2mesh`:
+Copy the plugin files into `~/.gemini/config/plugins/banana2mesh` (on Windows, use a real directory copy rather than an NTFS junction so Antigravity's directory scanner discovers it):
 ```powershell
-# Windows (Zero-Copy Junction)
-cmd /c mklink /J "%USERPROFILE%\.gemini\config\plugins\banana2mesh" "C:\path\to\banana2mesh"
+# Windows
+Copy-Item -Recurse "C:\path\to\banana2mesh" "$env:USERPROFILE\.gemini\config\plugins\banana2mesh"
 ```
 ```bash
 # macOS / Linux
-ln -s /path/to/banana2mesh ~/.gemini/config/plugins/banana2mesh
+cp -r /path/to/banana2mesh ~/.gemini/config/plugins/banana2mesh
 ```
 
 Then open **Banana2Mesh Studio** directly in Antigravity's side pane (`sidecar://banana2mesh/banana2mesh_studio/ui.html`) to orbit `.glb` models in Three.js, generate new assets, and tweak `$0` C++ re-carving sliders without leaving your IDE.
