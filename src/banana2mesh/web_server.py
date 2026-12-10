@@ -119,8 +119,12 @@ def make_handler(repo_root: Path) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
 
-            if path in ("/", "/index.html"):
+            if path in ("/", "/index.html", "/ui.html"):
                 self._send_file(web_dir / "index.html")
+                return
+
+            if path == "/healthz":
+                self._send_json({"ok": True})
                 return
 
             if path == "/api/assets":
@@ -324,10 +328,37 @@ def make_handler(repo_root: Path) -> type[BaseHTTPRequestHandler]:
 
 
 def serve(host: str = "127.0.0.1", port: int = 8765, repo_root: Path | None = None) -> None:
-    """Run the Banana2Mesh Studio local HTTP server."""
+    """Run the Banana2Mesh Studio HTTP server (supports both standalone and Antigravity Sidecar mode)."""
+    import os
+
     root = repo_root or find_repo_root()
-    server = ThreadingHTTPServer((host, port), make_handler(root))
-    print(f"Banana2Mesh Studio running at http://{host}:{port}", flush=True)
+    sidecar_port = os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT")
+    effective_port = int(sidecar_port) if (sidecar_port and sidecar_port.isdigit()) else port
+    server = ThreadingHTTPServer((host, effective_port), make_handler(root))
+    actual_port = server.server_address[1]
+
+    data_dir = os.environ.get("ANTIGRAVITY_EXECUTABLE_DATA_DIR")
+    if data_dir:
+        try:
+            d = Path(data_dir)
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "server_info.json").write_text(
+                json.dumps(
+                    {
+                        "host": host,
+                        "port": actual_port,
+                        "token": os.environ.get("ANTIGRAVITY_SIDECAR_UI_TOKEN") or None,
+                        "pid": os.getpid(),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    mode = "sidecar" if sidecar_port or data_dir else "standalone"
+    print(f"Banana2Mesh Studio running at http://{host}:{actual_port}/ui.html (mode={mode})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

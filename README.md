@@ -1,165 +1,100 @@
 # Banana2Mesh
 
-**Zero GPU. Zero 3D neural weights.** Pure frontier 2D multimodal orthographic views + deterministic C++20 Surface Nets.
+**Use Gemini Nano Banana 3 to create 3D assets (`.glb` & `.obj`) — no GPU and no 3D AI model required.**
 
-![Banana2Mesh 6-View C++20 3D Reconstruction Preview](assets/teapot_6view_preview.png)
+Banana2Mesh asks a 2D image model (like **Google Gemini Nano Banana 3**) for aligned orthographic views (**Albedo**, **Normal Map**, **Depth Map**) and turns them into a watertight, textured 3D mesh on your CPU in ~1–2 seconds using a standalone C++20 engine.
 
-Banana2Mesh turns a text prompt into a watertight, vertex-colored `.glb` and `.obj` mesh on any CPU-only machine. Instead of hosting multi-gigabyte 3D diffusion or Gaussian splatting weights on a GPU, it delegates spatial understanding to frontier 2D image models (generating aligned orthographic **Albedo**, **Normal**, and **Depth** sheets) and fuses them locally in ~250 ms using a standalone, zero-dependency C++20 voxel carver.
+| Medieval Knight Helmet (`standard` 6-view) | Ornate Broadsword (`standard` 6-view) | Copper-Ceramic Teapot (`standard` 6-view) |
+| :---: | :---: | :---: |
+| ![Knight Helmet](assets/knight_helmet_preview.png) | ![Medieval Sword](assets/medieval_sword_preview.png) | ![Teapot](assets/teapot_6view_preview.png) |
 
-```text
-Text Prompt
-   │
-   ▼  (1–3 multimodal API calls: Gemini / OpenRouter / Omni-Toolkit)
-Orthographic Sheets: Albedo (RGBA) + Normal Map + Depth Map
-   │
-   ▼  (Deterministic C++20 Surface Nets on CPU, ~250 ms, $0 re-carve)
-Watertight 3D Mesh: asset.glb + asset.obj
+---
+
+## Quickstart (3 Steps)
+
+### 1. Install & Build the C++20 Engine
+```bash
+git clone https://github.com/eceyener/banana2mesh.git
+cd banana2mesh
+uv sync
+uv run banana2mesh build-cpp
+```
+
+### 2. Save Your Gemini API Key (Stored in OS Keyring)
+```bash
+uv run banana2mesh auth set gemini
+```
+*(Or set `GEMINI_API_KEY` as an environment variable. You can also use `--provider openrouter` with `banana2mesh auth set openrouter`.)*
+
+### 3. Create a 3D Asset
+```bash
+uv run banana2mesh gen "a stylized medieval knight steel helmet with bronze trim"
+```
+
+That's it! In ~45–60 seconds you get `asset.glb` (ready for Blender, Unity, Godot, Three.js, Windows 3D Viewer) and `asset.obj` in `./output/<asset_name>/`.
+
+---
+
+## Budget & Quality Presets
+
+Pick how much you want to spend per 3D asset (all presets keep spatial thinking enabled):
+
+| Preset | Resolution | Thinking | Views | API Calls | Est. Cost | Best For |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`draft`** | `1K` | `medium` | 4-view (`2×2`) | 1 | **~$0.034** | Fast silhouette blocking |
+| **`standard`** *(default)* | `2K` | `medium` | 6-view (`3×2`) | 3 | **~$0.15** | Everyday game props & hero assets |
+| **`ultra-4k`** | `4K` | `high` | 6-view (`3×2`) | 3 | **~$0.34** | High-detail props & crisp relief |
+| **`ultra-8k`** | `8K` | `high` | 6-view (`3×2`) | 3 | **~$1.02** | Maximum 8K studio detail |
+
+```bash
+# Preview cost & prompts before spending anything ($0)
+uv run banana2mesh gen "a glowing fantasy lantern" --preset standard --dry-run --json
+
+# Re-carve an existing asset with different voxel resolution or depth carving ($0, ~1s)
+uv run banana2mesh reconstruct --albedo output/knight_helmet/albedo.png \
+  --normal output/knight_helmet/normal.png \
+  --depth output/knight_helmet/depth.png \
+  --out output/knight_helmet/asset --grid 256 --depth-carve 0.35 --json
 ```
 
 ---
 
-## Budget Presets
+## Antigravity UI Plugin (No Browser Needed)
 
-Pick the cost/fidelity trade-off per asset—from `$0.034` visual-hull drafts to 4K/8K 6-view hero props (all presets keep spatial thinking enabled):
+Banana2Mesh ships as a native **Antigravity Sidecar UI + Skill plugin** (`plugin.json` + `sidecars/banana2mesh_studio/` + `skills/banana2mesh/SKILL.md`) — zero MCP server required.
 
-| Preset | Views | Sheet Resolution | Thinking | API Calls | Passes | Default Grid / Carve | Est. Cost (USD) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`draft`** | 4-view (`2×2`) | `1K` | `medium` | 1 | Albedo only (Visual Hull) | `160³` / `0.00` | **~$0.034** |
-| **`standard`** *(default)* | 6-view (`3×2`) | `2K` | `medium` | 3 | Albedo + Normal + Depth | `224³` / `0.35` | **~$0.15** |
-| **`ultra-4k`** | 6-view (`3×2`) | `4K` | `high` | 3 | Albedo + Normal + Depth | `288³` / `0.40` | **~$0.34** |
-| **`ultra-8k`** | 6-view (`3×2`) | `8K` | `high` | 3 | Albedo + Normal + Depth | `320³` / `0.40` | **~$1.02** |
-
-> Re-carving an existing sheet with new voxel resolution or depth-carving weights runs locally in C++20 and costs **$0.00**.
-
----
-
-## Provider Adapters & OS Keyring Auth
-
-Banana2Mesh supports four provider modes out of the box:
-
-| Provider | Mode | Description |
-| :--- | :--- | :--- |
-| **`gemini`** | Direct API | Native Google Gemini multimodal image generation |
-| **`openrouter`** | Proxy API | OpenRouter unified endpoint for multimodal image models |
-| **`omni-toolkit`** | Local Bridge | Routes through an existing local `omni-toolkit` vault/bridge |
-| **`local`** | Offline (`$0`) | Reconstructs existing orthographic sheets via `reconstruct` with zero network calls |
-
-### Storing Credentials Securely
-
-Keys are stored in your native OS Keyring (Windows Credential Manager, macOS Keychain, Linux Secret Service) rather than plaintext config files:
-
-```bash
-# Store an API key securely in the OS Keyring
-banana2mesh auth set gemini
-banana2mesh auth set openrouter
-
-# Verify active providers (safe for scripts & AI agents)
-banana2mesh auth status --json
+Link or copy this folder into `~/.gemini/config/plugins/banana2mesh`:
+```powershell
+# Windows (Zero-Copy Junction)
+cmd /c mklink /J "%USERPROFILE%\.gemini\config\plugins\banana2mesh" "C:\path\to\banana2mesh"
 ```
-
-Environment variable fallbacks (`GEMINI_API_KEY`, `OPENROUTER_API_KEY`) are also respected in CI/headless environments.
-
----
-
-## Installation & Build
-
-### 1. Build the C++20 Surface Nets Engine
-
-Requires a C++20 compiler (`MSVC`, `g++`, or `clang++`) and `cmake` (3.16+):
-
-```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel
-```
-
-Prebuilt binaries for `windows-x64`, `linux-x64`, and `macos-arm64` are also built automatically in GitHub Actions (`.github/workflows/build.yml`).
-
-### 2. Install the Python CLI
-
-```bash
-pip install -e .
-```
-
----
-
-## Agent-First CLI Examples
-
-Every command supports `--json` for clean, structured output that AI coding agents and pipelines can parse directly.
-
-### Preview Cost (`--dry-run`)
-
-```bash
-banana2mesh gen "a stylized medieval bronze crystal lantern" \
-  --preset high \
-  --dry-run \
-  --json
-```
-
-### Generate a 3D Asset (`.glb` + `.obj`)
-
-```bash
-banana2mesh gen "a stylized medieval bronze crystal lantern" \
-  --preset high \
-  --provider gemini \
-  --out ./output/lantern \
-  --json
-```
-
-### Reconstruct Offline Sheets (`$0`)
-
-```bash
-banana2mesh reconstruct \
-  --albedo ./output/lantern/albedo.png \
-  --normal ./output/lantern/normal.png \
-  --depth ./output/lantern/depth.png \
-  --out ./output/lantern_recarved \
-  --grid 256 \
-  --depth-carve 0.40 \
-  --json
-```
-
-### Launch the Minimal 3D Studio UI
-
-Inspect meshes in a dark-studio Three.js viewport (Textured, Clay Normals, Wireframe) and re-carve C++20 parameters interactively at `$0`:
-
-```bash
-banana2mesh serve
-# Open http://127.0.0.1:8765
-```
-
----
-
-## Antigravity Plugin
-
-This repository ships as a ready-to-use **Antigravity Plugin** (`plugin.json` + `skills/banana2mesh/SKILL.md`).
-
-To enable the `banana2mesh` agent skill in Antigravity, clone or symlink this repository into your plugins directory:
-
 ```bash
 # macOS / Linux
 ln -s /path/to/banana2mesh ~/.gemini/config/plugins/banana2mesh
-
-# Windows (PowerShell)
-New-Item -ItemType SymbolicLink -Path "$env:USERPROFILE\.gemini\config\plugins\banana2mesh" -Target "C:\path\to\banana2mesh"
 ```
 
-Once installed, agents automatically know how to check `auth status --json`, select budget presets, preview spend with `--dry-run`, generate `.glb`/`.obj` assets, and reconstruct offline sheets.
+Then open **Banana2Mesh Studio** directly in Antigravity's side pane (`sidecar://banana2mesh/banana2mesh_studio/ui.html`) to orbit `.glb` models in Three.js, generate new assets, and tweak `$0` C++ re-carving sliders without leaving your IDE.
+
+*(Prefer a standalone browser UI? Run `uv run banana2mesh serve --port 8765`.)*
 
 ---
 
-## Honest Engineering Limitations
+## Provider Adapters
 
-Orthographic visual-hull + depth-carving reconstruction is fast, deterministic, and GPU-free, with clear geometric boundaries:
-
-- **Where it excels:** Solid hero props, weapons, shields, helmets, stylized furniture, ceramics/pottery, vehicles, architectural trims, and mechanical hard-surface parts with clear silhouettes.
-- **Where orthographic projection struggles:**
-  - **Thin hair, fur, grass, and wispy foliage:** Sub-voxel strands break up or thicken during Surface Nets extraction.
-  - **Transparent glass & refractive surfaces:** Alpha masks and depth maps assume opaque surfaces; clear glass loses silhouette contrast.
-  - **Deep internal cavities & heavily occluded concavities:** Any pocket hidden from all 6 cardinal orthographic axes (`±X, ±Y, ±Z`) cannot be carved away.
-  - **Exact metric CAD tolerances:** Cross-view alignment depends on the 2D model's orthographic consistency; expect stylized/game-ready fidelity rather than sub-millimeter engineering CAD.
+| Provider | Description |
+| :--- | :--- |
+| `gemini` *(default)* | Official `google-genai` SDK (`gemini-nano-banana-3`, native RGBA alpha) |
+| `openrouter` | OpenRouter API (`OPENROUTER_IMAGE_MODEL` or `--model`) |
+| `local` | Offline `$0` mode using your own 2×2 or 3×2 PNG sheets |
+| `omni-toolkit` | Optional local adapter when `OMNI_MEDIA_ROOT` is set |
 
 ---
+
+## What Works Best (and Current Limits)
+
+- **Great at:** Hero props, helmets, armor, weapons, furniture, pottery, stylized characters, vehicles, architectural pieces.
+- **Not ideal for:** Wispy hair/fur, transparent refractive glass, or deep hollow interiors invisible from outside orthographic cameras.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).

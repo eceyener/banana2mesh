@@ -1,0 +1,20 @@
+{
+  "command": "python",
+  "args": [
+    "run.py"
+  ],
+  "description": "Banana2Mesh 3D Studio: Generate and inspect 3D .glb/.obj assets from Gemini Nano Banana 3 + C++20 Surface Nets",
+  "display_name": "Banana2Mesh Studio",
+  "has_web_ui": true,
+  "restart_policy": "always",
+  "ui_config": {
+    "display_name": "Banana2Mesh Studio",
+    "views": [
+      {
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "path": "/ui.html",
+        "title": "Banana2Mesh Studio"
+      }
+    ]
+  }
+}
