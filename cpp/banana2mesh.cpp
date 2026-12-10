@@ -354,46 +354,81 @@ static void computeVertexNormals(Mesh& m) {
     for (auto& n : m.nrm) n = normalize(n);
 }
 
-static void taubinSmooth(Mesh& m, int iterations, float lambda = 0.45f, float mu = -0.47f) {
+// Edge-preserving Bilateral Taubin Fairing:
+// Smooths voxel staircasing across coplanar/smooth regions while preserving sharp creases
+// (blade edges, visor beaks, octagonal base rims) via normal-similarity bilateral weights.
+static void bilateralTaubinSmooth(Mesh& m, int iterations, float lambda = 0.45f, float mu = -0.47f, float sigmaN = 0.38f) {
     if (iterations <= 0 || m.pos.empty()) return;
     size_t nv = m.pos.size();
     auto adj = buildVertexAdjacency(m);
     std::vector<Vec3> tmp(nv);
-    auto step = [&](float factor) {
+    const float invSig2 = 1.0f / std::max(1e-5f, sigmaN * sigmaN);
+
+    auto step = [&](float factor, const std::vector<Vec3>& nrms) {
         #ifdef _OPENMP
         #pragma omp parallel for schedule(static)
         #endif
         for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
-            const auto& nbrs = adj[static_cast<size_t>(i)];
+            size_t idx = static_cast<size_t>(i);
+            const auto& nbrs = adj[idx];
             if (nbrs.empty()) {
-                tmp[static_cast<size_t>(i)] = m.pos[static_cast<size_t>(i)];
+                tmp[idx] = m.pos[idx];
                 continue;
             }
-            Vec3 avg(0, 0, 0);
-            for (uint32_t j : nbrs) avg += m.pos[j];
-            avg = avg * (1.0f / float(nbrs.size()));
-            tmp[static_cast<size_t>(i)] = m.pos[static_cast<size_t>(i)] + (avg - m.pos[static_cast<size_t>(i)]) * factor;
+            const Vec3& pi = m.pos[idx];
+            const Vec3& ni = nrms[idx];
+            Vec3 weightedSum(0, 0, 0);
+            float wSum = 0.0f;
+            float minDot = 1.0f;
+            for (uint32_t j : nbrs) {
+                float d = std::max(0.0f, dot(ni, nrms[j]));
+                if (d < minDot) minDot = d;
+                // Bilateral normal weight: -> 1 on smooth surfaces, -> 0 across sharp creases
+                float w = std::exp(-(1.0f - d) * invSig2);
+                weightedSum += m.pos[j] * w;
+                wSum += w;
+            }
+            if (wSum <= 1e-6f) {
+                tmp[idx] = pi;
+                continue;
+            }
+            Vec3 disp = (weightedSum * (1.0f / wSum) - pi) * factor;
+            // On sharp crease vertices (dihedral > ~44 deg), damp displacement along normal
+            // so razor edges and bevel tips do not round off or shrink
+            if (minDot < 0.72f) {
+                float creaseKeep = std::clamp((0.72f - minDot) / 0.40f, 0.0f, 1.0f);
+                Vec3 nComp = ni * dot(disp, ni);
+                disp = disp - nComp * (0.85f * creaseKeep);
+            }
+            tmp[idx] = pi + disp;
         }
         m.pos.swap(tmp);
     };
+
     for (int it = 0; it < iterations; ++it) {
-        step(lambda);
-        step(mu);
+        computeVertexNormals(m);
+        std::vector<Vec3> nrms = m.nrm;
+        step(lambda, nrms);
+        step(mu, nrms);
     }
 }
 
-// Screened-Poisson normal-guided micro-relief along geometric normals.
-// Integrates tangential normal deviation (fusedN - geoN) into a zero-mean local height field,
-// softly clamped to +-maxRelief and strictly bounded by local edge length to prevent face inversion.
-static void applyNormalMicroRelief(
+// Frequency-Decomposed, Edge-Aware Screened-Poisson Micro-Relief:
+// 1. Computes tangential normal deviation dN = fusedN - geoN.
+// 2. Separates low-frequency global tilt bias from high-frequency micro-detail (dN_high = dN - beta * L_bilat(dN)).
+// 3. Integrates dN_high with bilateral edge weights (preserving sharp creases in normal map) into a
+//    local height field and displaces safely along geoN bounded by local edge length.
+static void applyFrequencyMicroRelief(
     Mesh& m,
     const std::vector<Vec3>& geoN,
     const std::vector<Vec3>& fusedN,
-    float maxRelief
+    float maxRelief,
+    float sigmaEdge = 0.35f
 ) {
     if (maxRelief <= 1e-7f || m.pos.empty()) return;
     size_t nv = m.pos.size();
     auto adj = buildVertexAdjacency(m);
+    const float invSig2 = 1.0f / std::max(1e-5f, sigmaEdge * sigmaEdge);
 
     std::vector<Vec3> deltaN(nv);
     std::vector<float> avgEdgeLen(nv, 0.0f);
@@ -404,8 +439,7 @@ static void applyNormalMicroRelief(
     for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
         size_t idx = static_cast<size_t>(i);
         Vec3 d = fusedN[idx] - geoN[idx];
-        // Project onto tangent plane of geoN
-        d = d - geoN[idx] * dot(d, geoN[idx]);
+        d = d - geoN[idx] * dot(d, geoN[idx]); // tangent-plane projection
         deltaN[idx] = d;
 
         const auto& nbrs = adj[idx];
@@ -416,41 +450,84 @@ static void applyNormalMicroRelief(
         }
     }
 
-    // 6 damped screened-Poisson Jacobi iterations (screening lambda_s = 0.25 suppresses low-freq drift)
-    std::vector<float> h(nv, 0.0f);
-    std::vector<float> hNext(nv, 0.0f);
-    const float invScreen = 1.0f / (1.0f + 0.25f);
-
-    for (int iter = 0; iter < 6; ++iter) {
+    // Spectral low-pass pass (4 bilateral graph-smoothing iterations) to isolate low-freq tilt bias
+    std::vector<Vec3> lowN = deltaN;
+    std::vector<Vec3> lowNext(nv);
+    for (int lp = 0; lp < 4; ++lp) {
         #ifdef _OPENMP
         #pragma omp parallel for schedule(static)
         #endif
         for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
             size_t idx = static_cast<size_t>(i);
             const auto& nbrs = adj[idx];
-            if (nbrs.empty()) {
-                hNext[idx] = 0.0f;
-                continue;
-            }
-            float acc = 0.0f;
-            const Vec3& pi = m.pos[idx];
-            const Vec3& dni = deltaN[idx];
+            if (nbrs.empty()) { lowNext[idx] = lowN[idx]; continue; }
+            Vec3 acc = lowN[idx];
+            float wSum = 1.0f;
+            const Vec3& fni = fusedN[idx];
             for (uint32_t j : nbrs) {
-                Vec3 e = m.pos[j] - pi;
-                Vec3 dnAvg = (dni + deltaN[j]) * 0.5f;
-                acc += h[j] + dot(dnAvg, e);
+                float align = std::max(0.0f, dot(fni, fusedN[j]));
+                float w = std::exp(-(1.0f - align) * invSig2);
+                acc += lowN[j] * w;
+                wSum += w;
             }
-            hNext[idx] = (acc / float(nbrs.size())) * invScreen;
+            lowNext[idx] = acc * (1.0f / wSum);
         }
-        h.swap(hNext);
+        lowN.swap(lowNext);
     }
 
+    // High-pass micro-detail frequency band (suppresses low-freq drift while keeping crisp grooves/rivets/bevels)
+    std::vector<Vec3> highN(nv);
+    const float betaLow = 0.65f;
     #ifdef _OPENMP
     #pragma omp parallel for schedule(static)
     #endif
     for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
         size_t idx = static_cast<size_t>(i);
-        float safeLimit = std::min(maxRelief, 0.35f * avgEdgeLen[idx]);
+        highN[idx] = deltaN[idx] - lowN[idx] * betaLow;
+    }
+
+    // 8 edge-aware bilateral Screened-Poisson Jacobi iterations (lambda_s = 0.20)
+    std::vector<float> h(nv, 0.0f);
+    std::vector<float> hNext(nv, 0.0f);
+    const float screenLambda = 0.20f;
+
+    for (int iter = 0; iter < 8; ++iter) {
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            size_t idx = static_cast<size_t>(i);
+            const auto& nbrs = adj[idx];
+            if (nbrs.empty()) { hNext[idx] = 0.0f; continue; }
+            float acc = 0.0f;
+            float wSum = 0.0f;
+            const Vec3& pi = m.pos[idx];
+            const Vec3& hni = highN[idx];
+            const Vec3& fni = fusedN[idx];
+            for (uint32_t j : nbrs) {
+                float align = std::max(0.0f, dot(fni, fusedN[j]));
+                float w = std::exp(-(1.0f - align) * invSig2);
+                Vec3 e = m.pos[j] - pi;
+                Vec3 dnAvg = (hni + highN[j]) * 0.5f;
+                acc += w * (h[j] + dot(dnAvg, e));
+                wSum += w;
+            }
+            if (wSum > 1e-6f) {
+                hNext[idx] = acc / (wSum + screenLambda * wSum);
+            } else {
+                hNext[idx] = 0.0f;
+            }
+        }
+        h.swap(hNext);
+    }
+
+    // Displace safely along geometric normal (bounded by both maxRelief and 0.32 * avgEdgeLen)
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(static)
+    #endif
+    for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+        size_t idx = static_cast<size_t>(i);
+        float safeLimit = std::min(maxRelief, 0.32f * avgEdgeLen[idx]);
         if (safeLimit > 1e-7f) {
             float disp = std::tanh(h[idx] / maxRelief) * maxRelief;
             disp = std::clamp(disp, -safeLimit, safeLimit);
@@ -712,7 +789,7 @@ struct Config {
     std::string layout = "auto";
     int sdfBlurPasses = 1;
     int smoothIters = 4;
-    float relief = 0.003f;
+    float relief = 0.005f;
     bool noObj = false;
     bool jsonMode = false;
 };
@@ -989,7 +1066,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            if (dSamples.size() > 50) {
+            if (dSamples.size() >= 1200) {
                 auto pct = [](std::vector<float> a, float p) -> float {
                     size_t k = static_cast<size_t>(std::clamp(p, 0.0f, 1.0f) * (a.size() - 1));
                     std::nth_element(a.begin(), a.begin() + k, a.end());
@@ -997,12 +1074,17 @@ int main(int argc, char** argv) {
                 };
                 float dLo = pct(dSamples, 0.15f), dHi = pct(dSamples, 0.95f);
                 float zLo = pct(zSamples, 0.15f), zHi = pct(zSamples, 0.95f);
-                if (dHi - dLo > 0.05f) {
-                    views[v].depthScale = (zHi - zLo) / (dHi - dLo);
-                    views[v].depthBias  = zHi - views[v].depthScale * dHi;
-                    log << "  Depth calibrated (" << views[v].name << "): scale="
-                        << views[v].depthScale << ", bias=" << views[v].depthBias
-                        << " (n=" << dSamples.size() << ")\n";
+                if (dHi - dLo > 0.10f) {
+                    float scale = (zHi - zLo) / (dHi - dLo);
+                    if (scale > 0.05f && scale <= 2.4f) {
+                        views[v].depthScale = scale;
+                        views[v].depthBias  = zHi - scale * dHi;
+                        log << "  Depth calibrated (" << views[v].name << "): scale="
+                            << views[v].depthScale << ", bias=" << views[v].depthBias
+                            << " (n=" << dSamples.size() << ")\n";
+                    } else {
+                        log << "  Depth skipped (" << views[v].name << "): unstable scale=" << scale << "\n";
+                    }
                 }
             }
         }
@@ -1158,8 +1240,8 @@ int main(int argc, char** argv) {
     // Step 3.5: Keep only the largest connected component (remove floating micro-specks)
     keepLargestComponent(mesh, log);
 
-    // Step 4: Taubin Shrinkage-Free Smoothing
-    taubinSmooth(mesh, cfg.smoothIters, 0.45f, -0.47f);
+    // Step 4: Edge-Preserving Bilateral Taubin Fairing
+    bilateralTaubinSmooth(mesh, cfg.smoothIters, 0.45f, -0.47f, 0.38f);
     computeVertexNormals(mesh);
 
     // Step 5: Occlusion-Aware Multi-View Albedo Projection & Optional Normal Map Fusion
@@ -1237,12 +1319,20 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Step 5.5: Subtle Normal-Guided Micro-Relief (when normal map is present and --relief > 0)
+    // Step 5.5: Frequency-Decomposed Edge-Aware Micro-Relief & Post-Relief Normal Re-Fusion
     if (useNormal && cfg.relief > 0.0f) {
-        applyNormalMicroRelief(mesh, mesh.nrm, fusedNormals, cfg.relief);
+        applyFrequencyMicroRelief(mesh, mesh.nrm, fusedNormals, cfg.relief, 0.35f);
+        computeVertexNormals(mesh);
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            size_t idx = static_cast<size_t>(i);
+            mesh.nrm[idx] = normalize(mesh.nrm[idx] * 0.25f + fusedNormals[idx] * 0.75f);
+        }
+    } else {
+        mesh.nrm.swap(fusedNormals);
     }
-
-    mesh.nrm.swap(fusedNormals);
 
     // Ensure output parent directory exists
     std::filesystem::path outPath(cfg.outPrefix);
