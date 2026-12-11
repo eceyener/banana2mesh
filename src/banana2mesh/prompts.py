@@ -15,32 +15,33 @@ def build_albedo_prompt(subject: str, layout: str = "6view") -> str:
         grid_desc = (
             "Exact 3x2 equal orthographic turnaround grid (3 columns, 2 rows) on a completely transparent background "
             "with NO grid lines, NO borders, NO text labels, NO shadows, NO floor reflections:\n"
-            "- Row 1, Col 1 (Top-Left): Exact FRONT orthographic view (+Z).\n"
-            "- Row 1, Col 2 (Top-Center): Exact RIGHT orthographic view (+X, rotated 90 degrees clockwise from Front).\n"
-            "- Row 1, Col 3 (Top-Right): Exact BACK orthographic view (-Z, exact opposite of Front).\n"
-            "- Row 2, Col 1 (Bottom-Left): Exact LEFT orthographic view (-X, exact opposite of Right).\n"
-            "- Row 2, Col 2 (Bottom-Center): Exact TOP-DOWN orthographic view (+Y, front side facing bottom of tile).\n"
-            "- Row 2, Col 3 (Bottom-Right): Exact BOTTOM-UP orthographic view (-Y, front side facing top of tile)."
+            "- Row 1, Col 1 (Top-Left, FRONT +Z): Exact FRONT orthographic view (subject facing directly toward the viewer).\n"
+            "- Row 1, Col 2 (Top-Center, RIGHT +X): Exact RIGHT-SIDE orthographic view — the FRONT of the subject MUST face LEFT of this tile.\n"
+            "- Row 1, Col 3 (Top-Right, BACK -Z): Exact BACK orthographic view (exact opposite of Front).\n"
+            "- Row 2, Col 1 (Bottom-Left, LEFT -X): Exact LEFT-SIDE orthographic view — the FRONT of the subject MUST face RIGHT of this tile.\n"
+            "- Row 2, Col 2 (Bottom-Center, TOP-DOWN +Y): Exact TOP-DOWN orthographic view — the FRONT of the subject MUST face BOTTOM of this tile.\n"
+            "- Row 2, Col 3 (Bottom-Right, BOTTOM-UP -Y): Exact BOTTOM-UP orthographic view — the FRONT of the subject MUST face TOP of this tile."
         )
     else:
         grid_desc = (
             "Exact 2x2 equal orthographic turnaround grid on a completely transparent background "
             "with NO grid lines, NO borders, NO text labels, NO shadows, NO floor reflections:\n"
-            "- Top-Left: Exact FRONT orthographic view (+Z).\n"
-            "- Top-Right: Exact RIGHT orthographic view (+X, rotated 90 degrees from Front).\n"
-            "- Bottom-Left: Exact BACK orthographic view (-Z, exact opposite of Front).\n"
-            "- Bottom-Right: Exact TOP-DOWN orthographic view (+Y, looking straight down)."
+            "- Top-Left (FRONT +Z): Exact FRONT orthographic view (subject facing directly toward the viewer).\n"
+            "- Top-Right (RIGHT +X): Exact RIGHT-SIDE orthographic view — the FRONT of the subject MUST face LEFT of this tile.\n"
+            "- Bottom-Left (BACK -Z): Exact BACK orthographic view (exact opposite of Front).\n"
+            "- Bottom-Right (TOP-DOWN +Y): Exact TOP-DOWN orthographic view — the FRONT of the subject MUST face BOTTOM of this tile."
         )
 
     return (
-        f"Clean studio-grade orthographic 3D asset model sheet of: {subject.strip()}.\n\n"
+        f"Clean 3D-sculpted studio orthographic model sheet of: {subject.strip()}.\n\n"
         f"{grid_desc}\n\n"
         "CRITICAL GEOMETRIC & LIGHTING CONSTRAINTS:\n"
         "- Strictly orthographic parallel projection (ZERO perspective foreshortening).\n"
-        "- Identical scale, identical vertical alignment, and consistent 3D proportions across ALL views.\n"
+        "- Identical scale, identical vertical alignment, and RIGIDLY FROZEN identical 3D pose (limbs, hair, accessories) across ALL views.\n"
+        "- Smooth 3D sculpted surface colors ONLY: NO 2D black ink outlines, NO cartoon contour strokes, NO cross-hatching.\n"
         "- Flat, even, diffuse unlit albedo lighting (no harsh specular highlights, no cast shadows, no ambient dark vignette) "
         "so surface colors are clean for 3D texture projection.\n"
-        "- Solid, well-defined, closed 3D form with clear silhouette edges."
+        "- Solid, well-defined, closed 3D form with crisp silhouette edges."
     )
 
 
