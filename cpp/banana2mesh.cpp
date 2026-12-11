@@ -1881,7 +1881,7 @@ int main(int argc, char** argv) {
                     if (scale > 0.05f && scale <= 2.4f) {
                         views[v].depthScale = scale;
                         views[v].depthBias  = zHi - scale * dHi;
-                        views[v].buildDepthMax(3);
+                        views[v].buildDepthMax(4);
                         log << "  Depth calibrated (" << views[v].name << "): scale="
                             << views[v].depthScale << ", bias=" << views[v].depthBias
                             << " (n=" << dSamples.size() << ")\n";
@@ -2095,6 +2095,7 @@ int main(int argc, char** argv) {
 
     size_t nv = mesh.pos.size();
     mesh.col.resize(nv, Vec3(0.5f, 0.5f, 0.5f));
+    std::vector<uint8_t> hasValidCol(nv, 0);
     std::vector<Vec3> fusedNormals(nv);
 
     const float zEps = 0.045f; // visibility tolerance in world units
@@ -2133,12 +2134,16 @@ int main(int argc, char** argv) {
             float rimW = smoothstep(0.0f, -5.0f, d2d);
             float rimFactor = 0.05f + 0.95f * rimW;
 
-            // Depth-layer consistency gate: prevents background objects (e.g. waist potions/skirt in Right view)
-            // from bleeding onto foreground limb edges (e.g. gauntlets/hands) across occlusion boundaries.
+            // Strict depth-layer consistency gate: if the vertex sits closer to camera v than what
+            // view v's depth map sees at (u,vv) (e.g. foreground gauntlet overlapping background waist potion),
+            // reject view v completely so background textures never bleed onto foreground limbs!
             float depthGate = 1.0f;
             if (views[v].depthScale > 0.0f) {
                 float zPred = views[v].depthScale * views[v].sampleDepth01(u, vv) + views[v].depthBias;
-                depthGate = 0.02f + 0.98f * smoothstep(0.14f, 0.055f, std::abs(z - zPred));
+                float frontGap = z - zPred;
+                if (frontGap > 0.055f) continue;
+                depthGate = smoothstep(0.055f, 0.022f, frontGap) * smoothstep(0.16f, 0.06f, std::abs(frontGap));
+                if (depthGate <= 1e-4f) continue;
             }
 
             float wC = std::pow(cosA, 4.0f) * rimFactor * depthGate;
@@ -2157,25 +2162,107 @@ int main(int argc, char** argv) {
 
         if (colW > 1e-6f) {
             mesh.col[idx] = colAcc * (1.0f / colW);
-        } else {
-            float bestDot = -2.0f;
-            int bestV = -1;
-            for (int v = 0; v < numViews; ++v) {
-                if (views[v].skipped) continue;
-                float d = dot(ng, views[v].toward);
-                if (d > bestDot) { bestDot = d; bestV = v; }
-            }
-            if (bestV >= 0) {
-                float u, vv, z;
-                views[bestV].project(p, pxPerWorld, u, vv, z);
-                mesh.col[idx] = views[bestV].albedo.sampleRGBBilinear(u, vv);
-            }
+            hasValidCol[idx] = 1;
         }
 
         if (useNormal) {
             fusedNormals[idx] = normalize(nrmAcc * (1.0f / std::max(nrmW, 1e-6f)));
         } else {
             fusedNormals[idx] = ng;
+        }
+    }
+
+    // Harmonic Mesh-Graph Inpainting for self-occluded vertices (e.g. thigh behind hand, skirt behind gauntlet):
+    // NEVER project an occluding foreground limb's texture onto the occluded body surface behind it!
+    {
+        size_t occludedCount = 0;
+        for (size_t i = 0; i < nv; ++i) {
+            if (!hasValidCol[i]) ++occludedCount;
+        }
+        if (occludedCount > 0 && occludedCount < nv) {
+            std::vector<std::vector<uint32_t>> adj(nv);
+            for (size_t t = 0; t + 2 < mesh.idx.size(); t += 3) {
+                uint32_t a = mesh.idx[t], b = mesh.idx[t + 1], c = mesh.idx[t + 2];
+                adj[a].push_back(b); adj[a].push_back(c);
+                adj[b].push_back(a); adj[b].push_back(c);
+                adj[c].push_back(a); adj[c].push_back(b);
+            }
+            // BFS wave initialization from valid boundary so every occluded region gets clean nearest-surface seed
+            std::vector<uint8_t> filled = hasValidCol;
+            std::vector<uint32_t> frontier;
+            frontier.reserve(occludedCount);
+            for (size_t i = 0; i < nv; ++i) {
+                if (filled[i]) continue;
+                for (uint32_t nb : adj[i]) {
+                    if (filled[nb]) {
+                        frontier.push_back(static_cast<uint32_t>(i));
+                        break;
+                    }
+                }
+            }
+            std::vector<uint8_t> inFrontier(nv, 0);
+            for (uint32_t u : frontier) inFrontier[u] = 1;
+            std::vector<uint32_t> nextFrontier;
+            while (!frontier.empty()) {
+                nextFrontier.clear();
+                for (uint32_t u : frontier) {
+                    Vec3 acc(0, 0, 0);
+                    int cnt = 0;
+                    for (uint32_t nb : adj[u]) {
+                        if (filled[nb]) {
+                            acc += mesh.col[nb];
+                            ++cnt;
+                        }
+                    }
+                    if (cnt > 0) {
+                        mesh.col[u] = acc * (1.0f / float(cnt));
+                    }
+                }
+                for (uint32_t u : frontier) filled[u] = 1;
+                for (uint32_t u : frontier) {
+                    for (uint32_t nb : adj[u]) {
+                        if (!filled[nb] && !inFrontier[nb]) {
+                            inFrontier[nb] = 1;
+                            nextFrontier.push_back(nb);
+                        }
+                    }
+                }
+                frontier.swap(nextFrontier);
+            }
+            // 12 harmonic (Laplacian) relaxation iterations on occluded vertices only for seamless smooth gradients
+            std::vector<Vec3> colTmp = mesh.col;
+            for (int it = 0; it < 12; ++it) {
+                #ifdef _OPENMP
+                #pragma omp parallel for schedule(static)
+                #endif
+                for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+                    size_t idx = static_cast<size_t>(i);
+                    if (hasValidCol[idx]) { colTmp[idx] = mesh.col[idx]; continue; }
+                    const auto& nbrs = adj[idx];
+                    if (nbrs.empty()) { colTmp[idx] = mesh.col[idx]; continue; }
+                    Vec3 acc(0, 0, 0);
+                    for (uint32_t nb : nbrs) acc += mesh.col[nb];
+                    colTmp[idx] = acc * (1.0f / float(nbrs.size()));
+                }
+                mesh.col.swap(colTmp);
+            }
+            // Fallback only for completely isolated disconnected components with 0 visible vertices
+            for (size_t i = 0; i < nv; ++i) {
+                if (filled[i]) continue;
+                float bestDot = -2.0f;
+                int bestV = -1;
+                for (int v = 0; v < numViews; ++v) {
+                    if (views[v].skipped) continue;
+                    float d = dot(mesh.nrm[i], views[v].toward);
+                    if (d > bestDot) { bestDot = d; bestV = v; }
+                }
+                if (bestV >= 0) {
+                    float u, vv, z;
+                    views[bestV].project(mesh.pos[i], pxPerWorld, u, vv, z);
+                    mesh.col[i] = views[bestV].albedo.sampleRGBBilinear(u, vv);
+                }
+            }
+            log << "  Occluded texture inpainting: filled " << occludedCount << " self-occluded vertices via harmonic diffusion\n";
         }
     }
 
