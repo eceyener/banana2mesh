@@ -464,8 +464,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_genc.add_argument(
         "--skip-views",
-        default="bottom",
-        help="Comma-separated view names to skip in C++ reconstruction (default: bottom; use 'none' to disable).",
+        default="top,bottom",
+        help="Comma-separated view names to skip in C++ reconstruction (default: top,bottom; use 'none' to disable).",
     )
     p_genc.add_argument("--grid", type=int, default=None, help="Override C++ voxel grid resolution.")
     p_genc.add_argument("--depth-carve", type=float, default=None, help="Override C++ depth carving strength.")

@@ -290,6 +290,73 @@ struct OrthoView {
             sdfPx[i] = mask[i] ? -distToOutside[i] : distToInside[i];
         }
 
+        // Edge-bleed foreground RGB outward across the anti-aliased rim and transparent background
+        // (alpha/mask/sdfPx remain untouched) so bilinear filtering and fallback crown projection
+        // never sample transparent black (0,0,0) seams.
+        {
+            const int maxBleed = 24;
+            std::vector<int16_t> dist(static_cast<size_t>(w) * h, -1);
+            std::vector<int> q;
+            q.reserve(static_cast<size_t>(w) * h / 4);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    size_t idx = static_cast<size_t>(y) * w + x;
+                    if (mask[idx] && sdfPx[idx] <= -1.5f) {
+                        dist[idx] = 0;
+                        q.push_back(static_cast<int>(idx));
+                    }
+                }
+            }
+            // Keep thin foreground features (e.g. sword tips, hair strands) as seeds if no interior pixel is nearby
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    size_t idx = static_cast<size_t>(y) * w + x;
+                    if (!mask[idx] || dist[idx] == 0) continue;
+                    bool nearInterior = false;
+                    for (int dy = -2; dy <= 2 && !nearInterior; ++dy) {
+                        int ny = y + dy;
+                        if (ny < 0 || ny >= h) continue;
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            int nx = x + dx;
+                            if (nx < 0 || nx >= w) continue;
+                            if (dist[static_cast<size_t>(ny) * w + nx] == 0) {
+                                nearInterior = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!nearInterior) {
+                        dist[idx] = 0;
+                        q.push_back(static_cast<int>(idx));
+                    }
+                }
+            }
+            const int dx4[4] = {-1, 1, 0, 0};
+            const int dy4[4] = {0, 0, -1, 1};
+            for (size_t head = 0; head < q.size(); ++head) {
+                int cur = q[head];
+                int16_t d = dist[cur];
+                if (d >= maxBleed) continue;
+                int cxp = cur % w;
+                int cyp = cur / w;
+                uint8_t cr = albedo.data[static_cast<size_t>(cur) * 4 + 0];
+                uint8_t cg = albedo.data[static_cast<size_t>(cur) * 4 + 1];
+                uint8_t cb = albedo.data[static_cast<size_t>(cur) * 4 + 2];
+                for (int k = 0; k < 4; ++k) {
+                    int nx = cxp + dx4[k];
+                    int ny = cyp + dy4[k];
+                    if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                    size_t nidx = static_cast<size_t>(ny) * w + nx;
+                    if (dist[nidx] >= 0) continue;
+                    dist[nidx] = static_cast<int16_t>(d + 1);
+                    albedo.data[nidx * 4 + 0] = cr;
+                    albedo.data[nidx * 4 + 1] = cg;
+                    albedo.data[nidx * 4 + 2] = cb;
+                    q.push_back(static_cast<int>(nidx));
+                }
+            }
+        }
+
         hasNormal = (normalImg.w > 0 && normalImg.h > 0);
 
         if (depthImg.w > 0 && depthImg.h > 0) {
@@ -1098,6 +1165,35 @@ int main(int argc, char** argv) {
             log << "  Note: --skip-views entry '" << skipList[s] << "' did not match any view in this layout.\n";
         }
     }
+    // Automatic orthographic Z-consistency guard:
+    // If Top or Bottom view's Z-extent deviates >32% from side views' Z-extent (e.g. model drew Top-Down
+    // with a tilted 45-deg perspective camera on a standing character), auto-skip it so it never slices the face/body.
+    if (is6View && !useCalibRef) {
+        int sideW = 0, sideCnt = 0;
+        for (int i = 0; i < numViews; ++i) {
+            if (!views[i].skipped && (views[i].name == "Right" || views[i].name == "Left")) {
+                sideW += (views[i].x1 - views[i].x0 + 1);
+                ++sideCnt;
+            }
+        }
+        if (sideCnt > 0 && sideW > 0) {
+            float avgSideZ = float(sideW) / float(sideCnt);
+            for (int i = 0; i < numViews; ++i) {
+                if (!views[i].skipped && (views[i].name == "Top" || views[i].name == "Bottom")) {
+                    float tbZ = float(views[i].y1 - views[i].y0 + 1);
+                    float ratio = tbZ / avgSideZ;
+                    if (ratio > 1.32f || ratio < 0.72f) {
+                        views[i].skipped = true;
+                        --activeViews;
+                        log << "  Auto-skipped " << views[i].name
+                            << ": perspective Z-extent mismatch vs side views ("
+                            << int(tbZ) << "px vs " << int(avgSideZ) << "px, ratio=" << ratio << ")\n";
+                    }
+                }
+            }
+        }
+    }
+
     if (activeViews == 0) {
         std::cerr << "Error: all views were skipped via --skip-views.\n";
         return 1;
@@ -1129,6 +1225,31 @@ int main(int argc, char** argv) {
             log << "  Ref " << views[i].name << ": bbox=(" << rx0 << "," << ry0
                 << ")-(" << rx1 << "," << ry1 << ") -> cx=" << views[i].cx
                 << ", cy=" << views[i].cy << "\n";
+        }
+        if (is6View) {
+            float sideW = 0.0f;
+            int sideCnt = 0;
+            for (int i = 0; i < numViews; ++i) {
+                if (!views[i].skipped && (views[i].name == "Right" || views[i].name == "Left")) {
+                    sideW += refW[i];
+                    ++sideCnt;
+                }
+            }
+            if (sideCnt > 0 && sideW > 0.0f) {
+                float avgSideZ = sideW / float(sideCnt);
+                for (int i = 0; i < numViews; ++i) {
+                    if (!views[i].skipped && (views[i].name == "Top" || views[i].name == "Bottom")) {
+                        float ratio = refH[i] / avgSideZ;
+                        if (ratio > 1.32f || ratio < 0.72f) {
+                            views[i].skipped = true;
+                            --activeViews;
+                            log << "  Auto-skipped " << views[i].name
+                                << ": calib-ref perspective Z-extent mismatch vs side views ("
+                                << int(refH[i]) << "px vs " << int(avgSideZ) << "px, ratio=" << ratio << ")\n";
+                        }
+                    }
+                }
+            }
         }
         maxExtentPx = std::max({refW[0], refH[0], refW[1]});
     } else {

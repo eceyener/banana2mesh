@@ -43,9 +43,9 @@ def scan_existing_assets(repo_root: Path) -> List[Dict[str, Any]]:
             has_normal = (d / "normal.png").exists()
             has_depth = (d / "depth.png").exists()
             has_obj = (d / "asset.obj").exists()
-            base_albedo = (d / "base" / "albedo.png").exists()
-            base_normal = (d / "base" / "normal.png").exists()
-            base_depth = (d / "base" / "depth.png").exists()
+            base_albedo = (d / "parts" / "base" / "albedo.png").exists()
+            base_normal = (d / "parts" / "base" / "normal.png").exists()
+            base_depth = (d / "parts" / "base" / "depth.png").exists()
             items.append(
                 {
                     "id": d.name,
@@ -60,17 +60,17 @@ def scan_existing_assets(repo_root: Path) -> List[Dict[str, Any]]:
                     "albedo_url": (
                         f"/files/output/{d.name}/albedo.png"
                         if has_albedo
-                        else (f"/files/output/{d.name}/base/albedo.png" if base_albedo else None)
+                        else (f"/files/output/{d.name}/parts/base/albedo.png" if base_albedo else None)
                     ),
                     "normal_url": (
                         f"/files/output/{d.name}/normal.png"
                         if has_normal
-                        else (f"/files/output/{d.name}/base/normal.png" if base_normal else None)
+                        else (f"/files/output/{d.name}/parts/base/normal.png" if base_normal else None)
                     ),
                     "depth_url": (
                         f"/files/output/{d.name}/depth.png"
                         if has_depth
-                        else (f"/files/output/{d.name}/base/depth.png" if base_depth else None)
+                        else (f"/files/output/{d.name}/parts/base/depth.png" if base_depth else None)
                     ),
                     "can_recarve": has_albedo and mode != "character",
                 }
@@ -291,7 +291,7 @@ def make_handler(repo_root: Path) -> type[BaseHTTPRequestHandler]:
                                 model=model,
                                 grid_res=grid_res,
                                 depth_carve=depth_carve,
-                                skip_views="bottom",
+                                skip_views="top,bottom",
                                 quiet=True,
                                 progress_cb=on_prog,
                             )

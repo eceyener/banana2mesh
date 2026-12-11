@@ -218,7 +218,7 @@ def run_character_generation(
     model: Optional[str] = None,
     grid_res: Optional[int] = None,
     depth_carve: Optional[float] = None,
-    skip_views: Optional[str] = "bottom",
+    skip_views: Optional[str] = "top,bottom",
     dry_run: bool = False,
     progress_cb: Optional[Callable[[str, int], None]] = None,
     quiet: bool = False,
@@ -241,12 +241,13 @@ def run_character_generation(
         raise ValueError(f"Unknown provider '{provider_name}'. Available: {valid}")
     resolved_model = model or provider_cls.default_model
 
-    # Normalize skip_views (skip 'bottom' only applies when a bottom tile exists in 6view)
+    # Normalize skip_views (skip 'top'/'bottom' only applies when those tiles exist in 6view)
     clean_skip = str(skip_views).strip() if skip_views is not None else ""
     if clean_skip.lower() in ("", "none"):
         effective_skip_views: Optional[str] = None
-    elif resolved_layout == "4view" and clean_skip.lower() == "bottom":
-        effective_skip_views = None
+    elif resolved_layout == "4view":
+        kept = [v.strip() for v in clean_skip.split(",") if v.strip() and v.strip().lower() not in ("top", "bottom")]
+        effective_skip_views = ",".join(kept) if kept else None
     else:
         effective_skip_views = clean_skip
 
@@ -374,13 +375,14 @@ def run_character_generation(
                 f"[base] Reconstructing base mannequin in C++20 ({resolved_grid}^3 Surface Nets)...",
                 base_pct + (2 * pct_per_part) // 3,
             )
+            base_carve = min(resolved_carve, 0.22) if depth_carve is None else resolved_carve
             recon = reconstruct_mesh(
                 albedo=albedo_path,
                 normal=normal_path,
                 depth=depth_path,
                 out_prefix=part_dir / "asset",
                 grid=resolved_grid,
-                depth_carve=resolved_carve,
+                depth_carve=base_carve,
                 layout=resolved_layout,
                 skip_views=effective_skip_views,
                 json_output=True,
