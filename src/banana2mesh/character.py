@@ -56,16 +56,30 @@ def strip_chroma_magenta(img_bytes: bytes, preserve_existing_alpha: bool = True)
 
     min_rb = ImageChops.darker(r, b)
     diff_rb_g = ImageChops.subtract(min_rb, g)  # uint8 clamped max(0, min(R, B) - G)
+    diff_rb = ImageChops.difference(r, b)       # |R - B|
 
+    # Primary bright chroma-key magenta (#FF00FF)
     m_r = r.point(lambda v: 255 if v > 165 else 0)
     m_b = b.point(lambda v: 255 if v > 165 else 0)
     m_g = g.point(lambda v: 255 if v < 115 else 0)
     m_d = diff_rb_g.point(lambda v: 255 if v > 55 else 0)
 
-    is_magenta = ImageChops.darker(
+    is_bright_magenta = ImageChops.darker(
         ImageChops.darker(m_r, m_b),
         ImageChops.darker(m_g, m_d),
     )
+
+    # Secondary shadowed magenta (e.g. chroma-masked fingers under fingerless gloves where lighting darkens #FF00FF -> #681068)
+    s_rb = min_rb.point(lambda v: 255 if v > 70 else 0)
+    s_g = g.point(lambda v: 255 if v < 55 else 0)
+    s_d = diff_rb_g.point(lambda v: 255 if v > 40 else 0)
+    s_bal = diff_rb.point(lambda v: 255 if v < 35 else 0)
+    is_shadow_magenta = ImageChops.darker(
+        ImageChops.darker(s_rb, s_g),
+        ImageChops.darker(s_d, s_bal),
+    )
+
+    is_magenta = ImageChops.lighter(is_bright_magenta, is_shadow_magenta)
     keep_mask = ImageChops.invert(is_magenta)
 
     new_a = ImageChops.darker(a, keep_mask) if preserve_existing_alpha else keep_mask

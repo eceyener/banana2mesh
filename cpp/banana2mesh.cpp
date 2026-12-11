@@ -241,9 +241,10 @@ struct OrthoView {
     ImageRGBA albedo;
     ImageRGBA normalImg;
     ImageRGBA depthImg;
-    std::vector<uint8_t> mask;  // 1 = inside, 0 = outside
-    std::vector<float> sdfPx;   // negative inside, positive outside (in pixels)
-    std::vector<float> depth01; // [0,1] raw depth (1=near, 0=far)
+    std::vector<uint8_t> mask;     // 1 = inside, 0 = outside
+    std::vector<float> sdfPx;      // negative inside, positive outside (in pixels)
+    std::vector<float> depth01;    // [0,1] raw/stretched depth (1=near, 0=far)
+    std::vector<float> depthMax01; // local-max dilated depth for conservative free-space occlusion carving
 
     // Bounding box in quadrant pixel coords
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -392,6 +393,54 @@ struct OrthoView {
         float s0 = sdfPx[i00] * (1.0f - fx) + sdfPx[i00 + 1] * fx;
         float s1 = sdfPx[i00 + w] * (1.0f - fx) + sdfPx[i00 + w + 1] * fx;
         return s0 * (1.0f - fy) + s1 * fy;
+    }
+
+    void buildDepthMax(int radius = 3) {
+        if (!hasDepth || depth01.empty()) return;
+        int w = depthImg.w, h = depthImg.h;
+        std::vector<float> tmp(static_cast<size_t>(w) * h, 0.0f);
+        depthMax01.assign(static_cast<size_t>(w) * h, 0.0f);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float mx = 0.0f;
+                int x0 = std::max(0, x - radius), x1 = std::min(w - 1, x + radius);
+                for (int xx = x0; xx <= x1; ++xx) {
+                    mx = std::max(mx, depth01[static_cast<size_t>(y) * w + xx]);
+                }
+                tmp[static_cast<size_t>(y) * w + x] = mx;
+            }
+        }
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float mx = 0.0f;
+                int y0 = std::max(0, y - radius), y1 = std::min(h - 1, y + radius);
+                for (int yy = y0; yy <= y1; ++yy) {
+                    mx = std::max(mx, tmp[static_cast<size_t>(yy) * w + x]);
+                }
+                depthMax01[static_cast<size_t>(y) * w + x] = mx;
+            }
+        }
+    }
+
+    float sampleDepthMax01(float u, float v) const {
+        if (depthMax01.empty()) return sampleDepth01(u, v);
+        int w = depthImg.w, h = depthImg.h;
+        if (w != albedo.w || h != albedo.h) {
+            u = u * (float(w - 1) / std::max(1.0f, float(albedo.w - 1)));
+            v = v * (float(h - 1) / std::max(1.0f, float(albedo.h - 1)));
+        }
+        u = std::clamp(u, 0.0f, float(w - 1));
+        v = std::clamp(v, 0.0f, float(h - 1));
+        int ix = static_cast<int>(u);
+        int iy = static_cast<int>(v);
+        int ix1 = std::min(ix + 1, w - 1);
+        int iy1 = std::min(iy + 1, h - 1);
+        float fx = u - ix, fy = v - iy;
+        float d00 = depthMax01[static_cast<size_t>(iy) * w + ix];
+        float d10 = depthMax01[static_cast<size_t>(iy) * w + ix1];
+        float d01 = depthMax01[static_cast<size_t>(iy1) * w + ix];
+        float d11 = depthMax01[static_cast<size_t>(iy1) * w + ix1];
+        return (d00 * (1.0f - fx) + d10 * fx) * (1.0f - fy) + (d01 * (1.0f - fx) + d11 * fx) * fy;
     }
 
     float sampleDepth01(float u, float v) const {
@@ -1832,6 +1881,7 @@ int main(int argc, char** argv) {
                     if (scale > 0.05f && scale <= 2.4f) {
                         views[v].depthScale = scale;
                         views[v].depthBias  = zHi - scale * dHi;
+                        views[v].buildDepthMax(3);
                         log << "  Depth calibrated (" << views[v].name << "): scale="
                             << views[v].depthScale << ", bias=" << views[v].depthBias
                             << " (n=" << dSamples.size() << ")\n";
@@ -1846,9 +1896,12 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Gradient-gated depth carving: carves spherical/concave curvature all the way to silhouette
-        // while suppressing sharp occlusion-jump edges (e.g., spout overlapping body in Right view)
+        // 1) Gradient-gated gentle depth carving (surface curvature)
+        // 2) Conservative dilated-max free-space occlusion carving (cuts ghost limb/gauntlet/spout extrusions
+        //    in front of background torso/skirt/thigh without ever nicking foreground silhouettes!)
         const float tol = 0.025f;
+        const float freeSpaceTol = 0.045f;
+        const float offsetMargin = std::max(0.0f, -cfg.sdfOffset);
         const float depthCarveWeight = cfg.depthCarveWeight;
 
         #ifdef _OPENMP
@@ -1870,17 +1923,28 @@ int main(int argc, char** argv) {
                         float d2d = views[v].sampleSDFPx(u, vv);
                         if (d2d > 0.5f) continue;
                         float d01 = views[v].sampleDepth01(u, vv);
-                        // Estimate local depth gradient to avoid carving across occlusion discontinuities
+                        // Gentle surface-curvature carving (gradient-gated to avoid 1-2px edge noise)
                         float gx = views[v].sampleDepth01(u + 3.0f, vv) - views[v].sampleDepth01(u - 3.0f, vv);
                         float gy = views[v].sampleDepth01(u, vv + 3.0f) - views[v].sampleDepth01(u, vv - 3.0f);
                         float grad = std::sqrt(gx * gx + gy * gy);
                         float gradW = 1.0f - smoothstep(0.05f, 0.16f, grad);
                         float rimW = smoothstep(0.5f, -3.5f, d2d);
                         float w = gradW * rimW;
-                        if (w <= 1e-4f) continue;
-                        float zPred = views[v].depthScale * d01 + views[v].depthBias;
-                        float excess = (z - (zPred + tol)) * depthCarveWeight * w;
-                        if (excess > s) s = excess;
+                        if (w > 1e-4f) {
+                            float zPred = views[v].depthScale * d01 + views[v].depthBias;
+                            float excess = (z - (zPred + tol)) * depthCarveWeight * w;
+                            if (excess > s) s = excess;
+                        }
+                        // Conservative free-space occlusion carving using 3px-dilated local max depth
+                        // If a voxel is significantly closer to camera v than ANY surface within 3px of (u,vv),
+                        // it is guaranteed empty space (e.g. ghost gauntlet/hand extrusion in front of skirt/thigh).
+                        float dMax = views[v].sampleDepthMax01(u, vv);
+                        float zPredMax = views[v].depthScale * dMax + views[v].depthBias;
+                        float freeGap = z - (zPredMax + freeSpaceTol);
+                        if (freeGap > 0.0f) {
+                            float freeExcess = freeGap * 0.95f + offsetMargin;
+                            if (freeExcess > s) s = freeExcess;
+                        }
                     }
                     sdf[id] = s;
                 }
@@ -2069,12 +2133,20 @@ int main(int argc, char** argv) {
             float rimW = smoothstep(0.0f, -5.0f, d2d);
             float rimFactor = 0.05f + 0.95f * rimW;
 
-            float wC = std::pow(cosA, 4.0f) * rimFactor;
+            // Depth-layer consistency gate: prevents background objects (e.g. waist potions/skirt in Right view)
+            // from bleeding onto foreground limb edges (e.g. gauntlets/hands) across occlusion boundaries.
+            float depthGate = 1.0f;
+            if (views[v].depthScale > 0.0f) {
+                float zPred = views[v].depthScale * views[v].sampleDepth01(u, vv) + views[v].depthBias;
+                depthGate = 0.02f + 0.98f * smoothstep(0.14f, 0.055f, std::abs(z - zPred));
+            }
+
+            float wC = std::pow(cosA, 4.0f) * rimFactor * depthGate;
             colAcc += views[v].albedo.sampleRGBBilinear(u, vv) * wC;
             colW += wC;
 
             if (useNormal && views[v].hasNormal) {
-                float wN = std::pow(cosA, 3.0f) * rimFactor;
+                float wN = std::pow(cosA, 3.0f) * rimFactor * depthGate;
                 Vec3 wn = views[v].sampleWorldNormal(u, vv);
                 if (dot(wn, ng) > 0.0f) {
                     nrmAcc += wn * wN;
