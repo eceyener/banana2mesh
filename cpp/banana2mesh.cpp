@@ -25,6 +25,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifdef _OPENMP
@@ -301,7 +302,7 @@ struct OrthoView {
             for (int y = 0; y < h; ++y) {
                 for (int x = 0; x < w; ++x) {
                     size_t idx = static_cast<size_t>(y) * w + x;
-                    if (mask[idx] && sdfPx[idx] <= -1.5f) {
+                    if (mask[idx] && sdfPx[idx] <= -3.5f) {
                         dist[idx] = 0;
                         q.push_back(static_cast<int>(idx));
                     }
@@ -313,10 +314,10 @@ struct OrthoView {
                     size_t idx = static_cast<size_t>(y) * w + x;
                     if (!mask[idx] || dist[idx] == 0) continue;
                     bool nearInterior = false;
-                    for (int dy = -2; dy <= 2 && !nearInterior; ++dy) {
+                    for (int dy = -4; dy <= 4 && !nearInterior; ++dy) {
                         int ny = y + dy;
                         if (ny < 0 || ny >= h) continue;
-                        for (int dx = -2; dx <= 2; ++dx) {
+                        for (int dx = -4; dx <= 4; ++dx) {
                             int nx = x + dx;
                             if (nx < 0 || nx >= w) continue;
                             if (dist[static_cast<size_t>(ny) * w + nx] == 0) {
@@ -643,6 +644,460 @@ static void applyFrequencyMicroRelief(
     }
 }
 
+static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerWorld);
+
+    // Step 4.2: IRLS Huber Damped Gauss-Newton Inverse Projection Refinement
+    // Minimizes sub-pixel 2D silhouette (EDT) error + cross-view photometric MVS consistency + bilateral Laplacian
+    static Vec3 solveSPD3x3(const float A[6], const Vec3& b) {
+        // Symmetric 3x3: A = [a00, a01, a02, a11, a12, a22]
+        double a00 = A[0], a01 = A[1], a02 = A[2];
+        double a11 = A[3], a12 = A[4], a22 = A[5];
+        double c00 = a11 * a22 - a12 * a12;
+        double c01 = a02 * a12 - a01 * a22;
+        double c02 = a01 * a12 - a02 * a11;
+        double det = a00 * c00 + a01 * c01 + a02 * c02;
+        if (det <= 1e-12 || !std::isfinite(det)) return {0.0f, 0.0f, 0.0f};
+        double inv = 1.0 / det;
+        double c11 = a00 * a22 - a02 * a02;
+        double c12 = a01 * a02 - a00 * a12;
+        double c22 = a00 * a11 - a01 * a01;
+        return {
+            static_cast<float>((c00 * b.x + c01 * b.y + c02 * b.z) * inv),
+            static_cast<float>((c01 * b.x + c11 * b.y + c12 * b.z) * inv),
+            static_cast<float>((c02 * b.x + c12 * b.y + c22 * b.z) * inv)
+        };
+    }
+
+    static void refineMeshInverseLeastSquares(
+        Mesh& m,
+        std::vector<OrthoView>& views,
+        float pxPerWorld,
+        float sdfOffset,
+        int iters,
+        std::ostream& log,
+        const char* tag = "Inverse LS"
+    ) {
+        if (iters <= 0 || m.pos.empty() || pxPerWorld <= 1.0f) return;
+        const size_t nv = m.pos.size();
+        const int numViews = static_cast<int>(views.size());
+        const float worldPerPx = 1.0f / pxPerWorld;
+        const float targetSdfPx = -sdfOffset * pxPerWorld; // sdf + offset = 0 => sdf = -offset
+        const float zEps = 0.045f;
+
+        // Build vertex adjacency once for this topology
+        std::vector<std::vector<uint32_t>> adj(nv);
+        for (size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+            uint32_t a = m.idx[t], b = m.idx[t + 1], c = m.idx[t + 2];
+            adj[a].push_back(b); adj[a].push_back(c);
+            adj[b].push_back(a); adj[b].push_back(c);
+            adj[c].push_back(a); adj[c].push_back(b);
+        }
+        std::vector<float> avgEdgeLen(nv, worldPerPx * 2.0f);
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            auto& nbrs = adj[static_cast<size_t>(i)];
+            std::sort(nbrs.begin(), nbrs.end());
+            nbrs.erase(std::unique(nbrs.begin(), nbrs.end()), nbrs.end());
+            if (!nbrs.empty()) {
+                float s = 0.0f;
+                for (uint32_t j : nbrs) s += length(m.pos[j] - m.pos[static_cast<size_t>(i)]);
+                avgEdgeLen[static_cast<size_t>(i)] = std::max(1e-5f, s / float(nbrs.size()));
+            }
+        }
+
+        const std::vector<Vec3> basePos = m.pos;
+        std::vector<Vec3> nextPos(nv);
+        const float lambdaSil = 1.15f;
+        const float lambdaMvs = 0.45f;
+        const float lambdaLap = 0.32f;
+        const float lmMu      = 0.45f;
+        const float huberSil  = 1.5f;   // pixels
+        const float huberMvs  = 0.14f;  // RGB L2
+        const float invSig2   = 1.0f / (0.35f * 0.35f);
+
+        float lastMeanSilPx = 0.0f;
+        size_t lastSilCount = 0;
+        size_t lastMvsCount = 0;
+
+        for (int it = 0; it < iters; ++it) {
+            computeVertexNormals(m);
+            for (int v = 0; v < numViews; ++v) {
+                if (views[v].skipped) continue;
+                rasterizeViewZBuffer(views[v], m, pxPerWorld);
+            }
+
+            double silErrSum = 0.0;
+            size_t silCnt = 0;
+            size_t mvsCnt = 0;
+
+            #ifdef _OPENMP
+            #pragma omp parallel for schedule(dynamic) reduction(+:silErrSum,silCnt,mvsCnt)
+            #endif
+            for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+                const size_t idx = static_cast<size_t>(i);
+                const Vec3& p = m.pos[idx];
+                const Vec3& ng = m.nrm[idx];
+
+                float A[6] = {lmMu, 0.0f, 0.0f, lmMu, 0.0f, lmMu};
+                Vec3 b(0.0f, 0.0f, 0.0f);
+
+                // Collect visible interior views for cross-view photometric MVS
+                int visViews[6];
+                float visU[6], visV[6], visCos[6];
+                Vec3 visRGB[6];
+                int nVis = 0;
+
+                for (int v = 0; v < numViews; ++v) {
+                    if (views[v].skipped) continue;
+                    const OrthoView& vw = views[v];
+                    int qw = vw.albedo.w, qh = vw.albedo.h;
+                    float u, vv, z;
+                    vw.project(p, pxPerWorld, u, vv, z);
+                    if (u < 1.5f || u >= float(qw - 2) || vv < 1.5f || vv >= float(qh - 2)) continue;
+
+                    int ix = std::clamp(int(std::round(u)), 0, qw - 1);
+                    int iy = std::clamp(int(std::round(vv)), 0, qh - 1);
+                    float zBuf = vw.meshZBuf[static_cast<size_t>(iy) * qw + ix];
+                    if (z < zBuf - zEps) continue;
+
+                    float cosA = dot(ng, vw.toward);
+                    float absCos = std::abs(cosA);
+                    float d2d = vw.sampleSDFPx(u, vv);
+
+                    // 1) Sub-pixel Silhouette Contour Residual (grazing vertices near target contour)
+                    if (absCos < 0.44f) {
+                        float rPx = d2d - targetSdfPx;
+                        if (std::abs(rPx) < 5.5f) {
+                            float gu = vw.sampleSDFPx(u + 0.5f, vv) - vw.sampleSDFPx(u - 0.5f, vv);
+                            float gv = vw.sampleSDFPx(u, vv + 0.5f) - vw.sampleSDFPx(u, vv - 0.5f);
+                            float gLen = std::sqrt(gu * gu + gv * gv);
+                            if (gLen > 0.25f) {
+                                // Gradient in world-space units (normalized so 1px residual -> worldPerPx step)
+                                Vec3 gDir = (vw.right * gu - vw.up * gv) * (1.0f / gLen);
+                                float rWorld = rPx * worldPerPx;
+                                float wGraz = smoothstep(0.44f, 0.08f, absCos);
+                                float wHub = (std::abs(rPx) <= huberSil) ? 1.0f : (huberSil / std::abs(rPx));
+                                float w = lambdaSil * wGraz * wHub;
+
+                                // Normal-equation contribution in dimensionless world scale
+                                A[0] += w * gDir.x * gDir.x;
+                                A[1] += w * gDir.x * gDir.y;
+                                A[2] += w * gDir.x * gDir.z;
+                                A[3] += w * gDir.y * gDir.y;
+                                A[4] += w * gDir.y * gDir.z;
+                                A[5] += w * gDir.z * gDir.z;
+                                b    += gDir * (-w * rWorld);
+
+                                silErrSum += std::abs(rPx);
+                                ++silCnt;
+                            }
+                        }
+                    }
+
+                    // 2) Record strictly interior front-facing views for cross-view MVS consistency
+                    if (cosA > 0.22f && d2d < (targetSdfPx - 3.5f) && nVis < 6) {
+                        visViews[nVis] = v;
+                        visU[nVis] = u;
+                        visV[nVis] = vv;
+                        visCos[nVis] = cosA;
+                        visRGB[nVis] = vw.albedo.sampleRGBBilinear(u, vv);
+                        ++nVis;
+                    }
+                }
+
+                // Cross-view photometric MVS term (projected strictly onto surface normal ng to avoid tangential skew)
+                if (nVis >= 2) {
+                    float hMvs = 0.0f;
+                    float gMvs = 0.0f;
+                    for (int a = 0; a < nVis; ++a) {
+                        const OrthoView& va = views[visViews[a]];
+                        Vec3 dIadu = va.albedo.sampleRGBBilinear(visU[a] + 0.5f, visV[a])
+                                   - va.albedo.sampleRGBBilinear(visU[a] - 0.5f, visV[a]);
+                        Vec3 dIadv = va.albedo.sampleRGBBilinear(visU[a], visV[a] + 0.5f)
+                                   - va.albedo.sampleRGBBilinear(visU[a], visV[a] - 0.5f);
+                        float dUa_dn = dot(va.right, ng) * pxPerWorld;
+                        float dVa_dn = -dot(va.up, ng) * pxPerWorld;
+                        Vec3 dIa_dn = dIadu * dUa_dn + dIadv * dVa_dn;
+
+                        for (int k = a + 1; k < nVis; ++k) {
+                            const OrthoView& vk = views[visViews[k]];
+                            Vec3 dIkdu = vk.albedo.sampleRGBBilinear(visU[k] + 0.5f, visV[k])
+                                       - vk.albedo.sampleRGBBilinear(visU[k] - 0.5f, visV[k]);
+                            Vec3 dIkdv = vk.albedo.sampleRGBBilinear(visU[k], visV[k] + 0.5f)
+                                       - vk.albedo.sampleRGBBilinear(visU[k], visV[k] - 0.5f);
+                            float dUk_dn = dot(vk.right, ng) * pxPerWorld;
+                            float dVk_dn = -dot(vk.up, ng) * pxPerWorld;
+                            Vec3 dIk_dn = dIkdu * dUk_dn + dIkdv * dVk_dn;
+
+                            Vec3 rCol = visRGB[a] - visRGB[k];
+                            float rNorm = length(rCol);
+                            Vec3 jN = dIa_dn - dIk_dn; // d(I_a - I_k) / d(alpha)
+                            float j2 = dot(jN, jN);
+                            if (j2 < 1e-4f) continue;
+
+                            float wPair = std::sqrt(visCos[a] * visCos[k]);
+                            float wHub = (rNorm <= huberMvs) ? 1.0f : (huberMvs / rNorm);
+                            // Normalize Jacobian scale by pxPerWorld^2 so step stays in world units
+                            float w = lambdaMvs * wPair * wHub * (worldPerPx * worldPerPx);
+                            hMvs += w * j2;
+                            gMvs -= w * dot(jN, rCol);
+                            ++mvsCnt;
+                        }
+                    }
+                    if (hMvs > 1e-8f) {
+                        A[0] += hMvs * ng.x * ng.x;
+                        A[1] += hMvs * ng.x * ng.y;
+                        A[2] += hMvs * ng.x * ng.z;
+                        A[3] += hMvs * ng.y * ng.y;
+                        A[4] += hMvs * ng.y * ng.z;
+                        A[5] += hMvs * ng.z * ng.z;
+                        b    += ng * gMvs;
+                    }
+                }
+
+                // 3) Edge-Preserving Bilateral Laplacian Smoothness Regularizer
+                const auto& nbrs = adj[idx];
+                if (!nbrs.empty()) {
+                    Vec3 avgP(0.0f, 0.0f, 0.0f);
+                    float wSum = 0.0f;
+                    for (uint32_t j : nbrs) {
+                        float align = std::max(0.0f, dot(ng, m.nrm[j]));
+                        float w = std::exp(-(1.0f - align) * invSig2);
+                        avgP += m.pos[j] * w;
+                        wSum += w;
+                    }
+                    if (wSum > 1e-6f) {
+                        Vec3 lapDir = avgP * (1.0f / wSum) - p;
+                        A[0] += lambdaLap;
+                        A[3] += lambdaLap;
+                        A[5] += lambdaLap;
+                        b    += lapDir * lambdaLap;
+                    }
+                }
+
+                Vec3 dp = solveSPD3x3(A, b);
+                float maxStep = 0.28f * avgEdgeLen[idx];
+                float dpLen = length(dp);
+                if (dpLen > maxStep && dpLen > 1e-8f) {
+                    dp = dp * (maxStep / dpLen);
+                }
+
+                Vec3 cand = p + dp;
+                // Hard safety envelope relative to Step-4 base mesh (prevents runaway spikes on 2D drift)
+                Vec3 totalDisp = cand - basePos[idx];
+                float maxTotal = std::min(3.5f * worldPerPx, 1.15f * avgEdgeLen[idx]);
+                float totLen = length(totalDisp);
+                if (totLen > maxTotal && totLen > 1e-8f) {
+                    cand = basePos[idx] + totalDisp * (maxTotal / totLen);
+                }
+                nextPos[idx] = cand;
+            }
+
+            m.pos.swap(nextPos);
+            lastMeanSilPx = (silCnt > 0) ? float(silErrSum / double(silCnt)) : 0.0f;
+            lastSilCount = silCnt;
+            lastMvsCount = mvsCnt;
+        }
+
+        computeVertexNormals(m);
+        log << "  " << tag << " (" << iters << " iters): silVerts=" << lastSilCount
+            << " (meanErr=" << lastMeanSilPx << "px), mvsPairs=" << lastMvsCount << "\n";
+    }
+
+    // Step 4.5: Watertight Conformal Red-Green Adaptive Subdivision on High-Gradient Regions (Eyes, Face, Gloves, Laces)
+    static void adaptiveSubdivideHighGradient(
+        Mesh& m,
+        std::vector<OrthoView>& views,
+        float pxPerWorld,
+        int passes,
+        std::ostream& log
+    ) {
+        if (passes <= 0 || m.pos.empty() || pxPerWorld <= 1.0f) return;
+        const size_t baseVerts = m.pos.size();
+        const size_t maxVertBudget = std::min<size_t>(180000, static_cast<size_t>(baseVerts * 2.6));
+        const int numViews = static_cast<int>(views.size());
+        const float minEdgeWorld = 1.15f / pxPerWorld; // stop splitting once edge ~1.15 image pixels
+        const float zEps = 0.045f;
+
+        for (int pass = 0; pass < passes; ++pass) {
+            if (m.pos.size() >= maxVertBudget) break;
+            computeVertexNormals(m);
+            for (int v = 0; v < numViews; ++v) {
+                if (views[v].skipped) continue;
+                rasterizeViewZBuffer(views[v], m, pxPerWorld);
+            }
+
+            // Collect unique edges
+            std::unordered_map<uint64_t, int32_t> edgeMid;
+            edgeMid.reserve(m.idx.size());
+            std::vector<std::pair<uint32_t, uint32_t>> edges;
+            edges.reserve(m.idx.size() / 2);
+
+            auto edgeKey = [](uint32_t a, uint32_t b) -> uint64_t {
+                uint32_t lo = std::min(a, b), hi = std::max(a, b);
+                return (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi);
+            };
+            for (size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+                uint32_t tri[3] = {m.idx[t], m.idx[t + 1], m.idx[t + 2]};
+                for (int e = 0; e < 3; ++e) {
+                    uint32_t a = tri[e], b = tri[(e + 1) % 3];
+                    uint64_t k = edgeKey(a, b);
+                    if (edgeMid.emplace(k, -1).second) {
+                        edges.emplace_back(std::min(a, b), std::max(a, b));
+                    }
+                }
+            }
+
+            // Score every edge in parallel using multi-view RGB contrast + gradient + normal curvature
+            std::vector<float> edgeScore(edges.size(), 0.0f);
+            #ifdef _OPENMP
+            #pragma omp parallel for schedule(dynamic)
+            #endif
+            for (int64_t e = 0; e < static_cast<int64_t>(edges.size()); ++e) {
+                uint32_t a = edges[static_cast<size_t>(e)].first;
+                uint32_t b = edges[static_cast<size_t>(e)].second;
+                const Vec3& pa = m.pos[a];
+                const Vec3& pb = m.pos[b];
+                float elen = length(pb - pa);
+                if (elen <= minEdgeWorld) continue;
+
+                Vec3 pm = (pa + pb) * 0.5f;
+                Vec3 nm = normalize(m.nrm[a] + m.nrm[b]);
+                float curv = std::max(0.0f, 1.0f - dot(m.nrm[a], m.nrm[b]));
+
+                float bestColorScore = 0.0f;
+                for (int v = 0; v < numViews; ++v) {
+                    if (views[v].skipped) continue;
+                    const OrthoView& vw = views[v];
+                    float cosA = dot(nm, vw.toward);
+                    if (cosA <= 0.18f) continue;
+
+                    float um, vm, zm;
+                    vw.project(pm, pxPerWorld, um, vm, zm);
+                    int qw = vw.albedo.w, qh = vw.albedo.h;
+                    if (um < 2.0f || um >= float(qw - 3) || vm < 2.0f || vm >= float(qh - 3)) continue;
+
+                    int ix = std::clamp(int(std::round(um)), 0, qw - 1);
+                    int iy = std::clamp(int(std::round(vm)), 0, qh - 1);
+                    if (zm < vw.meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps) continue;
+                    if (vw.sampleSDFPx(um, vm) > 1.5f) continue;
+
+                    float ua, va, za, ub, vb, zb;
+                    vw.project(pa, pxPerWorld, ua, va, za);
+                    vw.project(pb, pxPerWorld, ub, vb, zb);
+
+                    Vec3 ca = vw.albedo.sampleRGBBilinear(ua, va);
+                    Vec3 cb = vw.albedo.sampleRGBBilinear(ub, vb);
+                    Vec3 cm = vw.albedo.sampleRGBBilinear(um, vm);
+                    Vec3 gx = vw.albedo.sampleRGBBilinear(um + 1.0f, vm) - vw.albedo.sampleRGBBilinear(um - 1.0f, vm);
+                    Vec3 gy = vw.albedo.sampleRGBBilinear(um, vm + 1.0f) - vw.albedo.sampleRGBBilinear(um, vm - 1.0f);
+
+                    float endDiff = length(ca - cb);
+                    float midDev  = length(cm - (ca + cb) * 0.5f);
+                    float gradMag = std::sqrt(dot(gx, gx) + dot(gy, gy)) * 0.5f;
+                    float sc = (endDiff + 1.25f * midDev + 0.90f * gradMag) * cosA;
+                    if (sc > bestColorScore) bestColorScore = sc;
+                }
+
+                // Trigger on strong texture/eye/buckle contrast OR sharp geometric curvature
+                float totalScore = bestColorScore + 0.65f * curv;
+                if (totalScore > 0.15f) {
+                    edgeScore[static_cast<size_t>(e)] = totalScore;
+                }
+            }
+
+            // Pick top-scoring candidate edges up to budget
+            std::vector<size_t> cand;
+            cand.reserve(edges.size() / 4);
+            for (size_t e = 0; e < edges.size(); ++e) {
+                if (edgeScore[e] > 0.0f) cand.push_back(e);
+            }
+            if (cand.empty()) break;
+
+            size_t room = maxVertBudget - m.pos.size();
+            if (cand.size() > room) {
+                std::nth_element(cand.begin(), cand.begin() + static_cast<ptrdiff_t>(room), cand.end(),
+                                 [&](size_t i, size_t j) { return edgeScore[i] > edgeScore[j]; });
+                cand.resize(room);
+            }
+
+            // Allocate Phong-tessellated smooth midpoints for selected edges
+            const float phongAlpha = 0.55f;
+            for (size_t e : cand) {
+                uint32_t a = edges[e].first, b = edges[e].second;
+                const Vec3& pa = m.pos[a];
+                const Vec3& pb = m.pos[b];
+                const Vec3& na = m.nrm[a];
+                const Vec3& nb = m.nrm[b];
+                Vec3 q = (pa + pb) * 0.5f;
+                Vec3 shift = (na * dot(pb - pa, na) + nb * dot(pa - pb, nb)) * (0.25f * phongAlpha);
+                // Clamp Phong shift to avoid folds near razor creases
+                float elen = length(pb - pa);
+                float slen = length(shift);
+                if (slen > 0.18f * elen && slen > 1e-8f) shift = shift * (0.18f * elen / slen);
+                uint32_t midIdx = static_cast<uint32_t>(m.pos.size());
+                m.pos.push_back(q - shift);
+                edgeMid[edgeKey(a, b)] = static_cast<int32_t>(midIdx);
+            }
+
+            // Conformal Red-Green triangle emission (provably watertight, zero T-junctions)
+            std::vector<uint32_t> newIdx;
+            newIdx.reserve(m.idx.size() + cand.size() * 6);
+            auto emitTri = [&](uint32_t i0, uint32_t i1, uint32_t i2) {
+                newIdx.push_back(i0); newIdx.push_back(i1); newIdx.push_back(i2);
+            };
+            for (size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+                uint32_t v[3] = {m.idx[t], m.idx[t + 1], m.idx[t + 2]};
+                int32_t mid[3] = {
+                    edgeMid[edgeKey(v[0], v[1])],
+                    edgeMid[edgeKey(v[1], v[2])],
+                    edgeMid[edgeKey(v[2], v[0])]
+                };
+                int nSplit = (mid[0] >= 0) + (mid[1] >= 0) + (mid[2] >= 0);
+                if (nSplit == 0) {
+                    emitTri(v[0], v[1], v[2]);
+                } else if (nSplit == 3) {
+                    uint32_t m0 = static_cast<uint32_t>(mid[0]);
+                    uint32_t m1 = static_cast<uint32_t>(mid[1]);
+                    uint32_t m2 = static_cast<uint32_t>(mid[2]);
+                    emitTri(v[0], m0, m2);
+                    emitTri(m0, v[1], m1);
+                    emitTri(m2, m1, v[2]);
+                    emitTri(m0, m1, m2);
+                } else if (nSplit == 1) {
+                    int k = (mid[0] >= 0) ? 0 : ((mid[1] >= 0) ? 1 : 2);
+                    uint32_t a = v[k], b = v[(k + 1) % 3], c = v[(k + 2) % 3];
+                    uint32_t mAB = static_cast<uint32_t>(mid[k]);
+                    emitTri(a, mAB, c);
+                    emitTri(mAB, b, c);
+                } else { // nSplit == 2
+                    // Rotate so unsplit edge is (b, c), split edges are (a, b) and (c, a)
+                    int uEdge = (mid[0] < 0) ? 0 : ((mid[1] < 0) ? 1 : 2);
+                    int aIdx = (uEdge + 2) % 3;
+                    uint32_t a = v[aIdx], b = v[(aIdx + 1) % 3], c = v[(aIdx + 2) % 3];
+                    uint32_t mAB = static_cast<uint32_t>(mid[aIdx]);
+                    uint32_t mCA = static_cast<uint32_t>(mid[(aIdx + 2) % 3]);
+                    emitTri(a, mAB, mCA);
+                    Vec3 d1 = m.pos[mAB] - m.pos[c];
+                    Vec3 d2 = m.pos[b] - m.pos[mCA];
+                    if (dot(d1, d1) <= dot(d2, d2)) {
+                        emitTri(mAB, b, c);
+                        emitTri(mAB, c, mCA);
+                    } else {
+                        emitTri(mAB, b, mCA);
+                        emitTri(b, c, mCA);
+                    }
+                }
+            }
+            m.idx.swap(newIdx);
+            log << "  Adaptive Red-Green subdiv pass " << (pass + 1) << ": +" << cand.size()
+                << " verts -> " << m.pos.size() << " verts, " << (m.idx.size() / 3) << " tris\n";
+        }
+        computeVertexNormals(m);
+    }
+
 // Rasterize mesh triangles into each view's orthographic Z-buffer for occlusion testing
 static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerWorld) {
     int w = view.albedo.w, h = view.albedo.h;
@@ -915,6 +1370,8 @@ struct Config {
     int smoothIters = 4;
     float relief = 0.005f;
     float sdfOffset = 0.0f;
+    int refineIters = 4;
+    int adaptiveSubdiv = 2;
     bool noObj = false;
     bool jsonMode = false;
 };
@@ -935,6 +1392,8 @@ static void printUsage(std::ostream& os) {
        << "  --sdf-blur <int>             3D Gaussian SDF blur passes (default: 1)\n"
        << "  --smooth <int>               Taubin smoothing iterations (default: 4)\n"
        << "  --relief <float>             Normal-guided micro-relief amplitude (default: 0.005; 0 disables)\n"
+       << "  --refine-iters <int>         Gauss-Newton silhouette+MVS refinement iterations (default: 4; 0 disables)\n"
+       << "  --adaptive-subdiv <int>      Adaptive high-gradient Red-Green subdivision passes (default: 2; 0 disables)\n"
        << "  --no-obj                     Skip writing .obj (write .glb only)\n"
        << "  --json                       Print single JSON summary to stdout (logs to stderr)\n"
        << "  -h, --help                   Show this help message\n\n"
@@ -1030,6 +1489,14 @@ static bool parseArgs(int argc, char** argv, Config& cfg, bool& showHelp) {
                 const char* v = needVal(i, arg);
                 if (!v) return false;
                 cfg.sdfOffset = std::stof(v);
+            } else if (arg == "--refine-iters") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.refineIters = std::stoi(v);
+            } else if (arg == "--adaptive-subdiv") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.adaptiveSubdiv = std::stoi(v);
             } else if (arg == "--no-obj") {
                 cfg.noObj = true;
             } else if (arg == "--json") {
@@ -1539,6 +2006,22 @@ int main(int argc, char** argv) {
     // Step 4: Edge-Preserving Bilateral Taubin Fairing
     bilateralTaubinSmooth(mesh, cfg.smoothIters, 0.45f, -0.47f, 0.38f);
     computeVertexNormals(mesh);
+
+    // Step 4.2: IRLS Huber Damped Gauss-Newton Inverse Projection (Silhouette EDT + Cross-View MVS)
+    if (cfg.refineIters > 0) {
+        refineMeshInverseLeastSquares(mesh, views, pxPerWorld, cfg.sdfOffset, cfg.refineIters, log, "Inverse LS coarse");
+    }
+
+    // Step 4.5: Watertight Adaptive Red-Green Subdivision on High-Gradient Detail (Face/Eyes/Gloves/Laces)
+    size_t preSubdivVerts = mesh.pos.size();
+    if (cfg.adaptiveSubdiv > 0) {
+        adaptiveSubdivideHighGradient(mesh, views, pxPerWorld, cfg.adaptiveSubdiv, log);
+    }
+
+    // Step 4.7: Fine-Level Inverse Projection Polish on Newly Subdivided Edges
+    if (cfg.refineIters > 0 && mesh.pos.size() > preSubdivVerts) {
+        refineMeshInverseLeastSquares(mesh, views, pxPerWorld, cfg.sdfOffset, 2, log, "Inverse LS fine");
+    }
 
     // Step 5: Occlusion-Aware Multi-View Albedo Projection & Optional Normal Map Fusion
     for (int v = 0; v < numViews; ++v) {
