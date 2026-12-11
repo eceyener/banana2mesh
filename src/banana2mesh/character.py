@@ -389,7 +389,7 @@ def run_character_generation(
                 f"[base] Reconstructing base mannequin in C++20 ({resolved_grid}^3 Surface Nets)...",
                 base_pct + (2 * pct_per_part) // 3,
             )
-            base_carve = min(resolved_carve, 0.22) if depth_carve is None else resolved_carve
+            base_carve = min(resolved_carve, 0.15) if depth_carve is None else resolved_carve
             recon = reconstruct_mesh(
                 albedo=albedo_path,
                 normal=normal_path,
@@ -447,13 +447,18 @@ def run_character_generation(
             # In Top-Down view, the stripped #FF00FF head sits directly above the torso/cape/skirt,
             # creating a vertical hole in the outfit silhouette. Skipping top+bottom on outfit keeps 4-view horizontal closure intact.
             part_skip_views = "top,bottom" if (part_name == "outfit" and resolved_layout == "6view") else effective_skip_views
+            part_carve = (
+                (0.15 if part_name == "outfit" else 0.20)
+                if depth_carve is None
+                else resolved_carve
+            )
             recon = reconstruct_mesh(
                 albedo=albedo_path,
                 normal=normal_path,
                 depth=depth_path,
                 out_prefix=part_dir / "asset",
                 grid=resolved_grid,
-                depth_carve=resolved_carve,
+                depth_carve=part_carve,
                 layout=resolved_layout,
                 calib_ref=base_albedo_path,
                 skip_views=part_skip_views,
