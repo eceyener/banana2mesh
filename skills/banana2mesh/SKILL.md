@@ -63,7 +63,28 @@ Supported `--provider` values: `gemini`, `openrouter`, `omni-toolkit`.
 - Describe a **single isolated solid object** (e.g., helmet, teapot, anvil, sword, lantern, stylized chair).
 - Avoid requesting transparent glass refraction, wispy hair/fur, thin foliage, or deep occluded internal cavities (orthographic depth maps cannot observe hidden interiors).
 
-## 5. Offline Reconstruction ($0 API Cost)
+## 5. Modular 3-Part Character Mode (`gen-character`)
+
+For stylized characters or avatars where hair and clothing would otherwise self-occlude in a single turnaround, use `gen-character`. It generates separate **`base`**, **`hair`**, and **`outfit`** meshes via chroma-key mannequin alignment (skipping the bottom view by default) and merges them into a single multi-node `.glb` (~3× preset cost):
+
+```bash
+# Preview cost & per-part plan ($0)
+banana2mesh gen-character "stylized anime RPG adventurer girl" \
+  --preset standard \
+  --dry-run \
+  --json
+
+# Full 3-part modular character generation
+banana2mesh gen-character "stylized anime RPG adventurer girl" \
+  --preset standard \
+  --provider gemini \
+  --out ./output/adventurer \
+  --json
+```
+
+The output `asset.glb` preserves named glTF nodes (`base`, `hair`, `outfit`) so each layer can be toggled independently in Blender, Unity, Godot, or the Banana2Mesh Studio 3D viewport toolbar.
+
+## 6. Offline Reconstruction ($0 API Cost)
 
 If you already have orthographic sheets (from a previous run, Blender render, or external 2D generator), run the C++20 Surface Nets carver directly with zero API calls:
 
@@ -80,9 +101,9 @@ banana2mesh reconstruct \
 
 `--normal` and `--depth` are optional; omitting them performs pure visual-hull carving from `--albedo`.
 
-## 6. Launch the Minimal 3D Studio UI
+## 7. Launch the Minimal 3D Studio UI
 
-To let the user inspect meshes interactively (Textured / Clay Normals / Wireframe) and re-carve C++ parameters live at `$0`:
+To let the user inspect meshes interactively (Textured / Clay Normals / Wireframe, plus live `Base` / `Hair` / `Outfit` layer toggles on multi-part characters) and re-carve C++ parameters live at `$0`:
 
 ```bash
 banana2mesh serve

@@ -58,9 +58,31 @@ static inline Vec3 normalize(const Vec3& a) {
     return (l > 1e-8f) ? (a * (1.0f / l)) : Vec3(0.0f, 1.0f, 0.0f);
 }
 
+static inline float smoothstep(float e0, float e1, float x) {
+    float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
 static std::string toLower(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
+}
+
+static std::vector<std::string> splitCsvLower(const std::string& csv) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start <= csv.size()) {
+        size_t comma = csv.find(',', start);
+        size_t end = (comma == std::string::npos) ? csv.size() : comma;
+        while (start < end && std::isspace(static_cast<unsigned char>(csv[start]))) ++start;
+        while (end > start && std::isspace(static_cast<unsigned char>(csv[end - 1]))) --end;
+        if (end > start) {
+            out.push_back(toLower(csv.substr(start, end - start)));
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return out;
 }
 
 static bool isNonePath(const std::string& s) {
@@ -195,8 +217,26 @@ static std::vector<float> compute2DEDT(const std::vector<uint8_t>& mask, int w, 
     return grid;
 }
 
+static void computeAlphaBBox(const ImageRGBA& img, int& x0, int& y0, int& x1, int& y1) {
+    int w = img.w, h = img.h;
+    x0 = w; y0 = h; x1 = 0; y1 = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            uint8_t a = img.data[(static_cast<size_t>(y) * w + x) * 4 + 3];
+            if (a > 128) {
+                x0 = std::min(x0, x); y0 = std::min(y0, y);
+                x1 = std::max(x1, x); y1 = std::max(y1, y);
+            }
+        }
+    }
+    if (x1 < x0 || y1 < y0) {
+        x0 = 0; y0 = 0; x1 = std::max(0, w - 1); y1 = std::max(0, h - 1);
+    }
+}
+
 struct OrthoView {
     std::string name;
+    bool skipped = false;
     ImageRGBA albedo;
     ImageRGBA normalImg;
     ImageRGBA depthImg;
@@ -667,7 +707,7 @@ static bool writeGLB(const std::string& path, const Mesh& m) {
     return true;
 }
 
-static void keepLargestComponent(Mesh& m, std::ostream& log) {
+static void keepSignificantComponents(Mesh& m, std::ostream& log, size_t minVerts = 200) {
     size_t nv = m.pos.size();
     if (nv == 0 || m.idx.empty()) return;
     std::vector<std::vector<uint32_t>> adj(nv);
@@ -678,9 +718,10 @@ static void keepLargestComponent(Mesh& m, std::ostream& log) {
         adj[c].push_back(a); adj[c].push_back(b);
     }
     std::vector<int32_t> comp(nv, -1);
+    std::vector<size_t> compSizes;
     std::vector<uint32_t> q;
-    int32_t bestComp = -1;
     size_t bestCount = 0;
+    int32_t bestComp = 0;
     int32_t curComp = 0;
     for (size_t i = 0; i < nv; ++i) {
         if (comp[i] != -1) continue;
@@ -695,6 +736,7 @@ static void keepLargestComponent(Mesh& m, std::ostream& log) {
                 }
             }
         }
+        compSizes.push_back(q.size());
         if (q.size() > bestCount) {
             bestCount = q.size();
             bestComp = curComp;
@@ -702,11 +744,24 @@ static void keepLargestComponent(Mesh& m, std::ostream& log) {
         ++curComp;
     }
     if (curComp <= 1) return;
+
+    // Keep largest component + genuine disjoint sub-parts (boots, bracers, twin pigtails) while pruning specks
+    size_t threshold = std::max(minVerts, bestCount / 80);
+    std::vector<uint8_t> keepComp(static_cast<size_t>(curComp), 0);
+    int keptCount = 0;
+    for (int32_t c = 0; c < curComp; ++c) {
+        if (c == bestComp || compSizes[static_cast<size_t>(c)] >= threshold) {
+            keepComp[static_cast<size_t>(c)] = 1;
+            ++keptCount;
+        }
+    }
+    if (keptCount == curComp) return;
+
     std::vector<int32_t> remap(nv, -1);
     std::vector<Vec3> newPos;
-    newPos.reserve(bestCount);
+    newPos.reserve(nv);
     for (size_t i = 0; i < nv; ++i) {
-        if (comp[i] == bestComp) {
+        if (keepComp[static_cast<size_t>(comp[i])]) {
             remap[i] = static_cast<int32_t>(newPos.size());
             newPos.push_back(m.pos[i]);
         }
@@ -719,7 +774,7 @@ static void keepLargestComponent(Mesh& m, std::ostream& log) {
             newIdx.push_back(a); newIdx.push_back(b); newIdx.push_back(c);
         }
     }
-    log << "Component cleanup: kept largest of " << curComp << " components ("
+    log << "Component cleanup: kept " << keptCount << "/" << curComp << " components ("
         << newPos.size() << "/" << nv << " verts)\n";
     m.pos.swap(newPos);
     m.idx.swap(newIdx);
@@ -783,6 +838,8 @@ struct Config {
     std::string albedoPath;
     std::string normalPath;
     std::string depthPath;
+    std::string calibRefPath;
+    std::string skipViewsCsv;
     std::string outPrefix = "output/asset";
     int grid = 224;
     float depthCarveWeight = 0.35f;
@@ -790,6 +847,7 @@ struct Config {
     int sdfBlurPasses = 1;
     int smoothIters = 4;
     float relief = 0.005f;
+    float sdfOffset = 0.0f;
     bool noObj = false;
     bool jsonMode = false;
 };
@@ -801,13 +859,15 @@ static void printUsage(std::ostream& os) {
        << "  --albedo <path>              Orthographic RGBA albedo sheet (required)\n"
        << "  --normal <path|none>         Orthographic camera-space normal sheet (optional)\n"
        << "  --depth <path|none>          Orthographic depth sheet (optional)\n"
+       << "  --calib-ref <path|none>      Reference RGBA albedo sheet for shared world calibration\n"
+       << "  --skip-views <csv>           Comma-separated view names to exclude (e.g. bottom or top,bottom)\n"
        << "  --out <prefix>               Output file prefix (default: output/asset)\n"
        << "  --grid <int>                 Voxel SDF resolution N (default: 224)\n"
        << "  --depth-carve <float>        Depth carving weight (default: 0.35)\n"
        << "  --layout <auto|4view|6view>  Sheet layout (default: auto)\n"
        << "  --sdf-blur <int>             3D Gaussian SDF blur passes (default: 1)\n"
        << "  --smooth <int>               Taubin smoothing iterations (default: 4)\n"
-       << "  --relief <float>             Normal-guided micro-relief amplitude (default: 0.003; 0 disables)\n"
+       << "  --relief <float>             Normal-guided micro-relief amplitude (default: 0.005; 0 disables)\n"
        << "  --no-obj                     Skip writing .obj (write .glb only)\n"
        << "  --json                       Print single JSON summary to stdout (logs to stderr)\n"
        << "  -h, --help                   Show this help message\n\n"
@@ -863,6 +923,14 @@ static bool parseArgs(int argc, char** argv, Config& cfg, bool& showHelp) {
                 const char* v = needVal(i, arg);
                 if (!v) return false;
                 cfg.depthPath = v;
+            } else if (arg == "--calib-ref") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.calibRefPath = v;
+            } else if (arg == "--skip-views") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.skipViewsCsv = v;
             } else if (arg == "--out") {
                 const char* v = needVal(i, arg);
                 if (!v) return false;
@@ -891,6 +959,10 @@ static bool parseArgs(int argc, char** argv, Config& cfg, bool& showHelp) {
                 const char* v = needVal(i, arg);
                 if (!v) return false;
                 cfg.relief = std::stof(v);
+            } else if (arg == "--sdf-offset") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.sdfOffset = std::stof(v);
             } else if (arg == "--no-obj") {
                 cfg.noObj = true;
             } else if (arg == "--json") {
@@ -940,13 +1012,15 @@ int main(int argc, char** argv) {
 
     std::ostream& log = cfg.jsonMode ? std::cerr : std::cout;
 
-    const bool useNormal = !isNonePath(cfg.normalPath);
-    const bool useDepth  = !isNonePath(cfg.depthPath);
+    const bool useNormal   = !isNonePath(cfg.normalPath);
+    const bool useDepth    = !isNonePath(cfg.depthPath);
+    const bool useCalibRef = !isNonePath(cfg.calibRefPath);
 
-    ImageRGBA albSheet, nrmSheet, depSheet;
+    ImageRGBA albSheet, nrmSheet, depSheet, calibRefSheet;
     if (!albSheet.load(cfg.albedoPath)) return 1;
     if (useNormal && !nrmSheet.load(cfg.normalPath)) return 1;
     if (useDepth && !depSheet.load(cfg.depthPath)) return 1;
+    if (useCalibRef && !calibRefSheet.load(cfg.calibRefPath)) return 1;
 
     bool is6View = (cfg.layout == "6view") ||
                    (cfg.layout == "auto" && albSheet.w > int(albSheet.h * 1.25f));
@@ -981,34 +1055,93 @@ int main(int argc, char** argv) {
     };
     const ViewSpec* specs = is6View ? specs6 : specs4;
 
+    std::vector<std::string> skipList = splitCsvLower(cfg.skipViewsCsv);
+    std::vector<bool> skipMatched(skipList.size(), false);
+
     std::vector<OrthoView> views(numViews);
+    int activeViews = 0;
     for (int i = 0; i < numViews; ++i) {
         views[i].name = specs[i].name;
         views[i].right = specs[i].right;
         views[i].up = specs[i].up;
         views[i].toward = specs[i].toward;
-        views[i].albedo = albSheet.crop(specs[i].qx * qw, specs[i].qy * qh, qw, qh);
-        if (useNormal) {
-            views[i].normalImg = nrmSheet.crop(specs[i].qx * nqw, specs[i].qy * nqh, nqw, nqh);
+        std::string lowerName = toLower(views[i].name);
+        for (size_t s = 0; s < skipList.size(); ++s) {
+            if (skipList[s] == lowerName) {
+                views[i].skipped = true;
+                skipMatched[s] = true;
+            }
         }
-        if (useDepth) {
-            views[i].depthImg = depSheet.crop(specs[i].qx * dqw, specs[i].qy * dqh, dqw, dqh);
+        if (!views[i].skipped) ++activeViews;
+
+        if (!views[i].skipped || (!useCalibRef && i < 2)) {
+            views[i].albedo = albSheet.crop(specs[i].qx * qw, specs[i].qy * qh, qw, qh);
+            if (useNormal && !views[i].skipped) {
+                views[i].normalImg = nrmSheet.crop(specs[i].qx * nqw, specs[i].qy * nqh, nqw, nqh);
+            }
+            if (useDepth && !views[i].skipped) {
+                views[i].depthImg = depSheet.crop(specs[i].qx * dqw, specs[i].qy * dqh, dqw, dqh);
+            }
+            views[i].buildMaskAndSDF();
         }
-        views[i].buildMaskAndSDF();
-        log << "  View " << views[i].name << ": bbox=(" << views[i].x0 << "," << views[i].y0
-            << ")-(" << views[i].x1 << "," << views[i].y1 << ") size="
-            << (views[i].x1 - views[i].x0 + 1) << "x" << (views[i].y1 - views[i].y0 + 1) << "\n";
+
+        if (views[i].skipped) {
+            log << "  View " << views[i].name << ": [SKIPPED]\n";
+        } else {
+            log << "  View " << views[i].name << ": bbox=(" << views[i].x0 << "," << views[i].y0
+                << ")-(" << views[i].x1 << "," << views[i].y1 << ") size="
+                << (views[i].x1 - views[i].x0 + 1) << "x" << (views[i].y1 - views[i].y0 + 1) << "\n";
+        }
+    }
+    for (size_t s = 0; s < skipList.size(); ++s) {
+        if (!skipMatched[s]) {
+            log << "  Note: --skip-views entry '" << skipList[s] << "' did not match any view in this layout.\n";
+        }
+    }
+    if (activeViews == 0) {
+        std::cerr << "Error: all views were skipped via --skip-views.\n";
+        return 1;
     }
 
     int N = cfg.grid;
-    float maxExtentPx = static_cast<float>(std::max({
-        views[0].x1 - views[0].x0 + 1,
-        views[0].y1 - views[0].y0 + 1,
-        views[1].x1 - views[1].x0 + 1
-    }));
+    float maxExtentPx = 1.0f;
+    if (useCalibRef) {
+        int rqw = calibRefSheet.w / cols;
+        int rqh = calibRefSheet.h / rows;
+        if (rqw <= 0 || rqh <= 0) {
+            std::cerr << "Error: invalid --calib-ref dimensions ("
+                      << calibRefSheet.w << "x" << calibRefSheet.h << ").\n";
+            return 1;
+        }
+        float sx = (rqw == qw) ? 1.0f : (float(qw) / float(rqw));
+        float sy = (rqh == qh) ? 1.0f : (float(qh) / float(rqh));
+        std::vector<float> refW(numViews, 1.0f), refH(numViews, 1.0f);
+        log << "Shared world calibration from --calib-ref (" << calibRefSheet.w << "x" << calibRefSheet.h
+            << ", tile=" << rqw << "x" << rqh << "):\n";
+        for (int i = 0; i < numViews; ++i) {
+            ImageRGBA refTile = calibRefSheet.crop(specs[i].qx * rqw, specs[i].qy * rqh, rqw, rqh);
+            int rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;
+            computeAlphaBBox(refTile, rx0, ry0, rx1, ry1);
+            views[i].cx = 0.5f * float(rx0 + rx1) * sx;
+            views[i].cy = 0.5f * float(ry0 + ry1) * sy;
+            refW[i] = float(rx1 - rx0 + 1) * sx;
+            refH[i] = float(ry1 - ry0 + 1) * sy;
+            log << "  Ref " << views[i].name << ": bbox=(" << rx0 << "," << ry0
+                << ")-(" << rx1 << "," << ry1 << ") -> cx=" << views[i].cx
+                << ", cy=" << views[i].cy << "\n";
+        }
+        maxExtentPx = std::max({refW[0], refH[0], refW[1]});
+    } else {
+        maxExtentPx = static_cast<float>(std::max({
+            views[0].x1 - views[0].x0 + 1,
+            views[0].y1 - views[0].y0 + 1,
+            views[1].x1 - views[1].x0 + 1
+        }));
+    }
     float pxPerWorld = maxExtentPx / 1.80f; // fits cleanly inside [-0.90, 0.90]^3
     float worldPerPx = 1.0f / pxPerWorld;
-    log << "World calibration: pxPerWorld=" << pxPerWorld << ", grid=" << N << "^3\n";
+    log << "World calibration: pxPerWorld=" << pxPerWorld << ", grid=" << N << "^3"
+        << ", activeViews=" << activeViews << "/" << numViews << "\n";
 
     // Step 1: Evaluate Visual Hull SDF on N^3 grid in [-1, 1]^3
     std::vector<float> sdf(static_cast<size_t>(N) * N * N, 1.0f);
@@ -1029,6 +1162,7 @@ int main(int argc, char** argv) {
                 Vec3 p(wx, wy, wz);
                 float maxSdf = -1e9f;
                 for (int v = 0; v < numViews; ++v) {
+                    if (views[v].skipped) continue;
                     float u, vv, z;
                     views[v].project(p, pxPerWorld, u, vv, z);
                     float dWorld = views[v].sampleSDFPx(u, vv) * worldPerPx;
@@ -1041,8 +1175,44 @@ int main(int argc, char** argv) {
 
     // Step 2: Calibrate each view's affine depth map against the Visual Hull front surface
     if (useDepth && cfg.depthCarveWeight > 0.0f) {
+        auto pctInPlace = [](std::vector<float>& a, float p) -> float {
+            size_t k = static_cast<size_t>(std::clamp(p, 0.0f, 1.0f) * float(a.size() - 1));
+            std::nth_element(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(k), a.end());
+            return a[k];
+        };
+
         for (int v = 0; v < numViews; ++v) {
-            if (!views[v].hasDepth) continue;
+            if (views[v].skipped || !views[v].hasDepth) continue;
+
+            // Stretch/normalize foreground depth contrast to [0, 1] via 5th-95th percentiles
+            // so low-contrast depth maps (e.g. Front/Back on slender characters) calibrate reliably
+            int dw = views[v].depthImg.w, dh = views[v].depthImg.h;
+            int aw = views[v].albedo.w,   ah = views[v].albedo.h;
+            std::vector<float> fgDepths;
+            fgDepths.reserve(static_cast<size_t>(dw) * dh / 4);
+            for (int dy = 0; dy < dh; ++dy) {
+                int ay = (dh == ah) ? dy : std::clamp(int(std::round(float(dy) * float(ah - 1) / std::max(1.0f, float(dh - 1)))), 0, ah - 1);
+                for (int dx = 0; dx < dw; ++dx) {
+                    int ax = (dw == aw) ? dx : std::clamp(int(std::round(float(dx) * float(aw - 1) / std::max(1.0f, float(dw - 1)))), 0, aw - 1);
+                    if (views[v].mask[static_cast<size_t>(ay) * aw + ax]) {
+                        fgDepths.push_back(views[v].depth01[static_cast<size_t>(dy) * dw + dx]);
+                    }
+                }
+            }
+            if (!fgDepths.empty()) {
+                float dP5  = pctInPlace(fgDepths, 0.05f);
+                float dP95 = pctInPlace(fgDepths, 0.95f);
+                float range = dP95 - dP5;
+                if (range > 0.03f) {
+                    float invRange = 1.0f / range;
+                    for (float& d : views[v].depth01) {
+                        d = std::clamp((d - dP5) * invRange, 0.0f, 1.0f);
+                    }
+                    log << "  Depth stretched (" << views[v].name << "): fg ["
+                        << dP5 << ", " << dP95 << "] -> [0, 1]\n";
+                }
+            }
+
             // Collect (depth01, hull_front_z) samples on interior pixels
             std::vector<float> dSamples, zSamples;
             int stepPx = 4;
@@ -1066,15 +1236,10 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            if (dSamples.size() >= 1200) {
-                auto pct = [](std::vector<float> a, float p) -> float {
-                    size_t k = static_cast<size_t>(std::clamp(p, 0.0f, 1.0f) * (a.size() - 1));
-                    std::nth_element(a.begin(), a.begin() + k, a.end());
-                    return a[k];
-                };
-                float dLo = pct(dSamples, 0.15f), dHi = pct(dSamples, 0.95f);
-                float zLo = pct(zSamples, 0.15f), zHi = pct(zSamples, 0.95f);
-                if (dHi - dLo > 0.10f) {
+            if (dSamples.size() >= 400) {
+                float dLo = pctInPlace(dSamples, 0.15f), dHi = pctInPlace(dSamples, 0.95f);
+                float zLo = pctInPlace(zSamples, 0.15f), zHi = pctInPlace(zSamples, 0.95f);
+                if (dHi - dLo > 0.08f) {
                     float scale = (zHi - zLo) / (dHi - dLo);
                     if (scale > 0.05f && scale <= 2.4f) {
                         views[v].depthScale = scale;
@@ -1085,7 +1250,11 @@ int main(int argc, char** argv) {
                     } else {
                         log << "  Depth skipped (" << views[v].name << "): unstable scale=" << scale << "\n";
                     }
+                } else {
+                    log << "  Depth skipped (" << views[v].name << "): low contrast dHi-dLo=" << (dHi - dLo) << "\n";
                 }
+            } else {
+                log << "  Depth skipped (" << views[v].name << "): too few samples (n=" << dSamples.size() << ")\n";
             }
         }
 
@@ -1093,10 +1262,6 @@ int main(int argc, char** argv) {
         // while suppressing sharp occlusion-jump edges (e.g., spout overlapping body in Right view)
         const float tol = 0.025f;
         const float depthCarveWeight = cfg.depthCarveWeight;
-        auto smoothstep = [](float e0, float e1, float x) -> float {
-            float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
-            return t * t * (3.0f - 2.0f * t);
-        };
 
         #ifdef _OPENMP
         #pragma omp parallel for schedule(dynamic)
@@ -1111,7 +1276,7 @@ int main(int argc, char** argv) {
                     Vec3 p(gridCoord(ix), wy, wz);
                     float s = sdf[id];
                     for (int v = 0; v < numViews; ++v) {
-                        if (views[v].depthScale <= 0.0f) continue;
+                        if (views[v].skipped || views[v].depthScale <= 0.0f) continue;
                         float u, vv, z;
                         views[v].project(p, pxPerWorld, u, vv, z);
                         float d2d = views[v].sampleSDFPx(u, vv);
@@ -1137,6 +1302,16 @@ int main(int argc, char** argv) {
 
     // Separable 3D Gaussian smoothing on SDF to eliminate micro-slivers
     blurSDF3D(sdf, N, cfg.sdfBlurPasses);
+
+    // Optional SDF shell offset (negative = inflate slightly outward for layered outfit/hair clearance)
+    if (std::abs(cfg.sdfOffset) > 1e-6f) {
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(sdf.size()); ++i) {
+            sdf[static_cast<size_t>(i)] += cfg.sdfOffset;
+        }
+    }
 
     // Step 3: Watertight Surface Nets Extraction
     Mesh mesh;
@@ -1237,8 +1412,8 @@ int main(int argc, char** argv) {
 
     log << "Surface Nets extracted: " << mesh.pos.size() << " vertices, " << mesh.idx.size() / 3 << " triangles\n";
 
-    // Step 3.5: Keep only the largest connected component (remove floating micro-specks)
-    keepLargestComponent(mesh, log);
+    // Step 3.5: Prune floating micro-specks while preserving disjoint multi-part components (boots, bracers, twin pigtails)
+    keepSignificantComponents(mesh, log, 200);
 
     // Step 4: Edge-Preserving Bilateral Taubin Fairing
     bilateralTaubinSmooth(mesh, cfg.smoothIters, 0.45f, -0.47f, 0.38f);
@@ -1246,6 +1421,7 @@ int main(int argc, char** argv) {
 
     // Step 5: Occlusion-Aware Multi-View Albedo Projection & Optional Normal Map Fusion
     for (int v = 0; v < numViews; ++v) {
+        if (views[v].skipped) continue;
         rasterizeViewZBuffer(views[v], mesh, pxPerWorld);
     }
 
@@ -1269,6 +1445,7 @@ int main(int argc, char** argv) {
         float nrmW = 0.35f;
 
         for (int v = 0; v < numViews; ++v) {
+            if (views[v].skipped) continue;
             float cosA = dot(ng, views[v].toward);
             if (cosA <= 0.05f) continue;
 
@@ -1281,15 +1458,19 @@ int main(int argc, char** argv) {
             float zBuf = views[v].meshZBuf[static_cast<size_t>(iy) * qw + ix];
             if (z < zBuf - zEps) continue;
 
-            // Check inside silhouette (avoid sampling transparent fringe)
-            if (views[v].sampleSDFPx(u, vv) > 0.5f) continue;
+            // Check inside silhouette and apply rim-inset anti-seam weighting
+            float d2d = views[v].sampleSDFPx(u, vv);
+            if (d2d > 0.5f) continue;
 
-            float wC = std::pow(cosA, 4.0f);
+            float rimW = smoothstep(0.0f, -5.0f, d2d);
+            float rimFactor = 0.05f + 0.95f * rimW;
+
+            float wC = std::pow(cosA, 4.0f) * rimFactor;
             colAcc += views[v].albedo.sampleRGBBilinear(u, vv) * wC;
             colW += wC;
 
             if (useNormal && views[v].hasNormal) {
-                float wN = std::pow(cosA, 3.0f);
+                float wN = std::pow(cosA, 3.0f) * rimFactor;
                 Vec3 wn = views[v].sampleWorldNormal(u, vv);
                 if (dot(wn, ng) > 0.0f) {
                     nrmAcc += wn * wN;
@@ -1302,14 +1483,17 @@ int main(int argc, char** argv) {
             mesh.col[idx] = colAcc * (1.0f / colW);
         } else {
             float bestDot = -2.0f;
-            int bestV = 0;
+            int bestV = -1;
             for (int v = 0; v < numViews; ++v) {
+                if (views[v].skipped) continue;
                 float d = dot(ng, views[v].toward);
                 if (d > bestDot) { bestDot = d; bestV = v; }
             }
-            float u, vv, z;
-            views[bestV].project(p, pxPerWorld, u, vv, z);
-            mesh.col[idx] = views[bestV].albedo.sampleRGBBilinear(u, vv);
+            if (bestV >= 0) {
+                float u, vv, z;
+                views[bestV].project(p, pxPerWorld, u, vv, z);
+                mesh.col[idx] = views[bestV].albedo.sampleRGBBilinear(u, vv);
+            }
         }
 
         if (useNormal) {
@@ -1364,7 +1548,8 @@ int main(int argc, char** argv) {
         std::cout << "{"
                   << "\"vertices\":" << mesh.pos.size() << ","
                   << "\"triangles\":" << (mesh.idx.size() / 3) << ","
-                  << "\"views\":" << numViews << ","
+                  << "\"views\":" << activeViews << ","
+                  << "\"total_views\":" << numViews << ","
                   << "\"grid\":" << N << ","
                   << "\"elapsed_ms\":" << elapsedMs << ","
                   << "\"glb\":\"" << jsonEscape(glbPath) << "\","

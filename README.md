@@ -59,6 +59,19 @@ uv run banana2mesh reconstruct --albedo output/knight_helmet/albedo.png \
 
 ---
 
+## Modular 3-Part Character Mode (`gen-character`)
+
+Build stylized characters without hair or clothing occlusion by generating separate **`base`**, **`hair`**, and **`outfit`** meshes via chroma-key mannequin alignment and merging them into a single multi-node `.glb`:
+
+![3-Part Modular Anime Character (Base + Hair + Outfit)](assets/anime_character_3part_preview.png)
+
+```bash
+uv run banana2mesh gen-character "stylized anime RPG adventurer girl" --preset standard
+```
+Each part is reconstructed independently (~3× preset cost) as named glTF nodes (`base`, `hair`, `outfit`) you can toggle on/off in Banana2Mesh Studio, Blender, Unity, or Godot.
+
+---
+
 ## Antigravity UI Plugin (No Browser Needed)
 
 Banana2Mesh ships as a native **Antigravity Sidecar UI + Skill plugin** (`plugin.json` + `sidecars/banana2mesh_studio/` + `skills/banana2mesh/SKILL.md`) — zero MCP server required.

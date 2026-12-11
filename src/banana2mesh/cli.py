@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from banana2mesh import __version__
 from banana2mesh.auth import auth_status, delete_api_key, set_api_key
+from banana2mesh.character import run_character_generation
 from banana2mesh.presets import DEFAULT_PRESET, PRESETS, get_preset, list_presets
 from banana2mesh.prompts import aspect_for_layout, build_prompt_bundle
 from banana2mesh.providers import DEFAULT_PROVIDER, PROVIDER_REGISTRY, get_provider
@@ -265,6 +266,53 @@ def _cmd_gen(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_gen_character(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out) if args.out else (find_repo_root() / "output" / slugify_subject(args.prompt))
+    parts = tuple(p.strip().lower() for p in args.parts.split(",") if p.strip())
+    res = run_character_generation(
+        subject=args.prompt,
+        out_dir=out_dir,
+        preset_name=args.preset,
+        provider_name=args.provider,
+        parts=parts,
+        model=args.model,
+        grid_res=args.grid,
+        depth_carve=args.depth_carve,
+        skip_views=args.skip_views,
+        dry_run=args.dry_run,
+        quiet=args.json,
+    )
+    if args.json:
+        _emit_json(res)
+        return 0
+
+    if args.dry_run:
+        print(f"Dry-run modular character plan for: {res['subject']}")
+        print(f"  Parts:      {', '.join(res['parts'])}")
+        print(f"  Preset:     {res['preset']} ({res['est_cost_label']}, {res['api_calls']} API call(s))")
+        print(f"  Provider:   {res['provider']} (model: {res['model']})")
+        print(f"  Images:     {res['layout']} @ {res['image_size']} ({res['aspect_ratio']})")
+        print(f"  Passes:     albedo=yes, normal={'yes' if res['generate_normal'] else 'no'}, depth={'yes' if res['generate_depth'] else 'no'}")
+        print(f"  C++ Grid:   {res['grid_res']}^3, depth_carve={res['depth_carve']}, skip_views={res['skip_views'] or 'none'}")
+        print(f"  Output Dir: {res['out_dir']}")
+        return 0
+
+    merge_info = res.get("merge") or {}
+    print(f"Generated modular 3D character in {res['elapsed_sec']}s:")
+    print(f"  GLB:    {res['glb']} (nodes: {', '.join(merge_info.get('nodes', res['parts']))})")
+    if res.get("obj"):
+        print(f"  OBJ:    {res['obj']}")
+    if merge_info:
+        print(
+            f"  Mesh:   {merge_info.get('total_vertices', 0):,} vertices, "
+            f"{merge_info.get('total_triangles', 0):,} triangles"
+        )
+    print(f"  Albedo: {res['albedo']}")
+    for name, detail in (res.get("part_details") or {}).items():
+        print(f"  Part [{name}]: {detail['glb']}")
+    return 0
+
+
 def _cmd_reconstruct(args: argparse.Namespace) -> int:
     res = reconstruct_mesh(
         albedo=args.albedo,
@@ -274,6 +322,8 @@ def _cmd_reconstruct(args: argparse.Namespace) -> int:
         grid=args.grid,
         depth_carve=args.depth_carve,
         layout=args.layout,
+        calib_ref=args.calib_ref,
+        skip_views=args.skip_views,
         json_output=True,
     )
     if args.json:
@@ -388,11 +438,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--json", action="store_true", help="Emit strictly valid single-object JSON to stdout.")
     p_gen.set_defaults(func=_cmd_gen)
 
+    # gen-character
+    char_providers = [p for p in PROVIDER_REGISTRY.keys() if p != "local"]
+    p_genc = sub.add_parser(
+        "gen-character",
+        help="Generate a modular multi-part 3D character (base + hair + outfit) as a multi-node GLB/OBJ.",
+    )
+    p_genc.add_argument("prompt", help="3D character description (e.g. 'anime adventurer girl').")
+    p_genc.add_argument(
+        "--preset",
+        default=DEFAULT_PRESET,
+        help="Quality/budget preset (draft, standard, ultra-4k, ultra-8k).",
+    )
+    p_genc.add_argument(
+        "--provider",
+        choices=char_providers,
+        default=DEFAULT_PROVIDER,
+        help="Image provider.",
+    )
+    p_genc.add_argument("--model", default=None, help="Override provider model name.")
+    p_genc.add_argument(
+        "--parts",
+        default="base,hair,outfit",
+        help="Comma-separated character parts to generate (default: base,hair,outfit).",
+    )
+    p_genc.add_argument(
+        "--skip-views",
+        default="bottom",
+        help="Comma-separated view names to skip in C++ reconstruction (default: bottom; use 'none' to disable).",
+    )
+    p_genc.add_argument("--grid", type=int, default=None, help="Override C++ voxel grid resolution.")
+    p_genc.add_argument("--depth-carve", type=float, default=None, help="Override C++ depth carving strength.")
+    p_genc.add_argument("--out", default=None, help="Output directory (default: ./output/<slug>).")
+    p_genc.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print resolved modular character plan & cost estimate without making API calls.",
+    )
+    p_genc.add_argument("--json", action="store_true", help="Emit strictly valid single-object JSON to stdout.")
+    p_genc.set_defaults(func=_cmd_gen_character)
+
     # reconstruct
     p_rec = sub.add_parser("reconstruct", help="Run the C++20 reconstructor directly on local multi-view PNGs ($0).")
     p_rec.add_argument("--albedo", required=True, help="Path to orthographic Albedo RGBA PNG.")
     p_rec.add_argument("--normal", default=None, help="Optional path to Normal map PNG.")
     p_rec.add_argument("--depth", default=None, help="Optional path to Depth map PNG.")
+    p_rec.add_argument("--calib-ref", default=None, help="Optional calibration reference Albedo PNG for shared world bounds.")
+    p_rec.add_argument("--skip-views", default=None, help="Optional comma-separated views to skip (e.g. bottom).")
     p_rec.add_argument("--out", required=True, help="Output mesh path prefix (writes <out>.glb and <out>.obj).")
     p_rec.add_argument("--grid", type=int, default=224, help="Voxel grid resolution (default: 224).")
     p_rec.add_argument("--depth-carve", type=float, default=0.35, help="Depth carving strength (default: 0.35).")

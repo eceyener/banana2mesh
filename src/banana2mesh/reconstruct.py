@@ -69,6 +69,9 @@ def reconstruct_mesh(
     grid: int = 224,
     depth_carve: float = 0.35,
     layout: str = "auto",
+    calib_ref: Optional[Path | str] = None,
+    skip_views: Optional[str] = None,
+    sdf_offset: float = 0.0,
     json_output: bool = True,
     binary: Optional[Path | str] = None,
 ) -> Dict[str, Any]:
@@ -98,6 +101,17 @@ def reconstruct_mesh(
         if not depth_path.is_file():
             raise FileNotFoundError(f"Depth image not found: {depth_path}")
         cmd.extend(["--depth", str(depth_path)])
+    if calib_ref is not None:
+        calib_path = Path(calib_ref)
+        if not calib_path.is_file():
+            raise FileNotFoundError(f"Calibration reference image not found: {calib_path}")
+        cmd.extend(["--calib-ref", str(calib_path)])
+
+    normalized_skip_views = str(skip_views).strip() if skip_views is not None else ""
+    if normalized_skip_views:
+        cmd.extend(["--skip-views", normalized_skip_views])
+    if abs(float(sdf_offset)) > 1e-6:
+        cmd.extend(["--sdf-offset", str(float(sdf_offset))])
 
     cmd.extend(
         [
@@ -154,6 +168,8 @@ def reconstruct_mesh(
         "grid": int(grid),
         "depth_carve": float(depth_carve),
         "layout": layout,
+        "calib_ref": str(calib_ref) if calib_ref is not None else None,
+        "skip_views": normalized_skip_views or None,
         "elapsed_sec": elapsed,
         "metrics": metrics,
         "stdout": proc.stdout,

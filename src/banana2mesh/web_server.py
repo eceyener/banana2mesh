@@ -36,9 +36,16 @@ def scan_existing_assets(repo_root: Path) -> List[Dict[str, Any]]:
                     meta = json.loads(meta_file.read_text(encoding="utf-8"))
                 except Exception:
                     meta = {}
+            mode = meta.get("mode", "prop")
+            raw_parts = meta.get("parts", [])
+            parts = list(raw_parts.keys()) if isinstance(raw_parts, dict) else (list(raw_parts) if isinstance(raw_parts, list) else [])
             has_albedo = (d / "albedo.png").exists()
             has_normal = (d / "normal.png").exists()
             has_depth = (d / "depth.png").exists()
+            has_obj = (d / "asset.obj").exists()
+            base_albedo = (d / "base" / "albedo.png").exists()
+            base_normal = (d / "base" / "normal.png").exists()
+            base_depth = (d / "base" / "depth.png").exists()
             items.append(
                 {
                     "id": d.name,
@@ -46,12 +53,26 @@ def scan_existing_assets(repo_root: Path) -> List[Dict[str, Any]]:
                     "preset": meta.get("preset", "high"),
                     "provider": meta.get("provider", "gemini"),
                     "layout": meta.get("layout", "6view" if "6view" in d.name else "4view"),
+                    "mode": mode,
+                    "parts": parts,
                     "glb_url": f"/files/output/{d.name}/asset.glb",
-                    "obj_url": f"/files/output/{d.name}/asset.obj",
-                    "albedo_url": f"/files/output/{d.name}/albedo.png" if has_albedo else None,
-                    "normal_url": f"/files/output/{d.name}/normal.png" if has_normal else None,
-                    "depth_url": f"/files/output/{d.name}/depth.png" if has_depth else None,
-                    "can_recarve": has_albedo,
+                    "obj_url": f"/files/output/{d.name}/asset.obj" if has_obj else None,
+                    "albedo_url": (
+                        f"/files/output/{d.name}/albedo.png"
+                        if has_albedo
+                        else (f"/files/output/{d.name}/base/albedo.png" if base_albedo else None)
+                    ),
+                    "normal_url": (
+                        f"/files/output/{d.name}/normal.png"
+                        if has_normal
+                        else (f"/files/output/{d.name}/base/normal.png" if base_normal else None)
+                    ),
+                    "depth_url": (
+                        f"/files/output/{d.name}/depth.png"
+                        if has_depth
+                        else (f"/files/output/{d.name}/base/depth.png" if base_depth else None)
+                    ),
+                    "can_recarve": has_albedo and mode != "character",
                 }
             )
 
@@ -63,6 +84,8 @@ def scan_existing_assets(repo_root: Path) -> List[Dict[str, Any]]:
                 "preset": "standard",
                 "provider": "gemini",
                 "layout": "4view",
+                "mode": "prop",
+                "parts": [],
                 "glb_url": "/files/output/teapot_nb3.glb",
                 "obj_url": "/files/output/teapot_nb3.obj",
                 "albedo_url": "/files/experiments/api/teapot_4view_albedo_nb3.png",
@@ -200,6 +223,22 @@ def make_handler(repo_root: Path) -> type[BaseHTTPRequestHandler]:
 
                 preset_name = str(body.get("preset", DEFAULT_PRESET))
                 provider_name = str(body.get("provider", DEFAULT_PROVIDER))
+                mode = str(body.get("mode", "prop")).strip().lower()
+                if mode not in ("prop", "character"):
+                    self._send_json({"error": f"Invalid mode '{mode}'. Expected 'prop' or 'character'."}, 400)
+                    return
+
+                raw_parts = body.get("parts")
+                if raw_parts is None:
+                    parts: List[str] = ["base", "hair", "outfit"] if mode == "character" else []
+                elif isinstance(raw_parts, list):
+                    parts = [str(p).strip().lower() for p in raw_parts if str(p).strip()]
+                    if mode == "character" and not parts:
+                        parts = ["base", "hair", "outfit"]
+                else:
+                    self._send_json({"error": "'parts' must be a list of part names."}, 400)
+                    return
+
                 model = body.get("model") or None
                 layout = body.get("layout") or None
                 image_size = body.get("image_size") or None
@@ -220,11 +259,17 @@ def make_handler(repo_root: Path) -> type[BaseHTTPRequestHandler]:
                         "id": job_id,
                         "status": "running",
                         "progress": 5,
-                        "message": f"Starting {provider_name} ({preset.name}) pipeline...",
+                        "message": (
+                            f"Starting {provider_name} ({preset.name}, 3-part character) pipeline..."
+                            if mode == "character"
+                            else f"Starting {provider_name} ({preset.name}) pipeline..."
+                        ),
                         "subject": subject,
                         "preset": preset.name,
                         "provider": provider_name,
                         "layout": layout or preset.layout,
+                        "mode": mode,
+                        "parts": parts,
                     }
 
                 def worker() -> None:
@@ -234,35 +279,76 @@ def make_handler(repo_root: Path) -> type[BaseHTTPRequestHandler]:
                             JOBS[job_id]["progress"] = pct
 
                     try:
-                        res = run_generation(
-                            subject=subject,
-                            out_dir=out_dir,
-                            preset_name=preset.name,
-                            provider_name=provider_name,
-                            model=model,
-                            layout=layout,
-                            image_size=image_size,
-                            grid_res=grid_res,
-                            depth_carve=depth_carve,
-                            quiet=True,
-                            progress_cb=on_prog,
-                        )
-                        ts = int(time.time())
-                        with JOBS_LOCK:
-                            JOBS[job_id].update(
-                                {
-                                    "status": "done",
-                                    "progress": 100,
-                                    "message": f"Completed in {res['elapsed_sec']}s",
-                                    "glb_url": f"/files/output/{job_id}/asset.glb?t={ts}",
-                                    "obj_url": f"/files/output/{job_id}/asset.obj",
-                                    "albedo_url": f"/files/output/{job_id}/albedo.png",
-                                    "normal_url": f"/files/output/{job_id}/normal.png" if res.get("normal") else None,
-                                    "depth_url": f"/files/output/{job_id}/depth.png" if res.get("depth") else None,
-                                    "cpp_log": res.get("cpp_log", ""),
-                                    "metrics": res.get("metrics"),
-                                }
+                        if mode == "character":
+                            from banana2mesh.character import run_character_generation
+
+                            res = run_character_generation(
+                                subject=subject,
+                                out_dir=out_dir,
+                                preset_name=preset.name,
+                                provider_name=provider_name,
+                                parts=parts,
+                                model=model,
+                                grid_res=grid_res,
+                                depth_carve=depth_carve,
+                                skip_views="bottom",
+                                quiet=True,
+                                progress_cb=on_prog,
                             )
+                            ts = int(time.time())
+                            resolved_parts = list(res.get("parts") or parts)
+                            with JOBS_LOCK:
+                                JOBS[job_id].update(
+                                    {
+                                        "status": "done",
+                                        "progress": 100,
+                                        "message": f"Completed 3-part character in {res['elapsed_sec']}s",
+                                        "mode": "character",
+                                        "parts": resolved_parts,
+                                        "glb_url": f"/files/output/{job_id}/asset.glb?t={ts}",
+                                        "obj_url": (
+                                            f"/files/output/{job_id}/asset.obj"
+                                            if res.get("obj")
+                                            else None
+                                        ),
+                                        "albedo_url": f"/files/output/{job_id}/albedo.png" if res.get("albedo") else None,
+                                        "normal_url": f"/files/output/{job_id}/normal.png" if res.get("normal") else None,
+                                        "depth_url": f"/files/output/{job_id}/depth.png" if res.get("depth") else None,
+                                        "metrics": res.get("merge"),
+                                    }
+                                )
+                        else:
+                            res = run_generation(
+                                subject=subject,
+                                out_dir=out_dir,
+                                preset_name=preset.name,
+                                provider_name=provider_name,
+                                model=model,
+                                layout=layout,
+                                image_size=image_size,
+                                grid_res=grid_res,
+                                depth_carve=depth_carve,
+                                quiet=True,
+                                progress_cb=on_prog,
+                            )
+                            ts = int(time.time())
+                            with JOBS_LOCK:
+                                JOBS[job_id].update(
+                                    {
+                                        "status": "done",
+                                        "progress": 100,
+                                        "message": f"Completed in {res['elapsed_sec']}s",
+                                        "mode": "prop",
+                                        "parts": [],
+                                        "glb_url": f"/files/output/{job_id}/asset.glb?t={ts}",
+                                        "obj_url": f"/files/output/{job_id}/asset.obj",
+                                        "albedo_url": f"/files/output/{job_id}/albedo.png",
+                                        "normal_url": f"/files/output/{job_id}/normal.png" if res.get("normal") else None,
+                                        "depth_url": f"/files/output/{job_id}/depth.png" if res.get("depth") else None,
+                                        "cpp_log": res.get("cpp_log", ""),
+                                        "metrics": res.get("metrics"),
+                                    }
+                                )
                     except Exception as exc:
                         with JOBS_LOCK:
                             JOBS[job_id].update(
