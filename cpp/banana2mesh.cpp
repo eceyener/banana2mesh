@@ -66,6 +66,13 @@ static inline float smoothstep(float e0, float e1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+// Inigo Quilez C1 polynomial smooth-max (preserves Eikonal unit slope and eliminates SDF kinks/pinches)
+static inline float smax(float a, float b, float k) {
+    if (k <= 1e-7f) return std::max(a, b);
+    float h = std::max(k - std::abs(a - b), 0.0f) / k;
+    return std::max(a, b) + h * h * k * 0.25f;
+}
+
 static std::string toLower(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
@@ -397,6 +404,54 @@ struct OrthoView {
         return s0 * (1.0f - fy) + s1 * fy;
     }
 
+    void bilateralFilterDepth(int radius = 4, float sigmaRange = 0.075f) {
+        if (!hasDepth || depth01.empty()) return;
+        int w = depthImg.w, h = depthImg.h;
+        std::vector<float> tmp(static_cast<size_t>(w) * h, 0.0f);
+        std::vector<float> out(static_cast<size_t>(w) * h, 0.0f);
+        const float inv2Sr2 = 0.5f / std::max(1e-5f, sigmaRange * sigmaRange);
+        const float inv2Ss2 = 0.5f / std::max(1.0f, float(radius * radius) * 0.35f);
+
+        // Separable edge-preserving bilateral filter removes 8-bit quantization stairsteps without blurring occlusion jumps
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float c = depth01[static_cast<size_t>(y) * w + x];
+                if (c <= 1e-4f) { tmp[static_cast<size_t>(y) * w + x] = 0.0f; continue; }
+                float acc = 0.0f, wSum = 0.0f;
+                int x0 = std::max(0, x - radius), x1 = std::min(w - 1, x + radius);
+                for (int xx = x0; xx <= x1; ++xx) {
+                    float v = depth01[static_cast<size_t>(y) * w + xx];
+                    if (v <= 1e-4f) continue;
+                    float ds = float(xx - x);
+                    float dr = v - c;
+                    float wt = std::exp(-ds * ds * inv2Ss2 - dr * dr * inv2Sr2);
+                    acc += v * wt;
+                    wSum += wt;
+                }
+                tmp[static_cast<size_t>(y) * w + x] = (wSum > 1e-6f) ? (acc / wSum) : c;
+            }
+        }
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float c = tmp[static_cast<size_t>(y) * w + x];
+                if (c <= 1e-4f) { out[static_cast<size_t>(y) * w + x] = 0.0f; continue; }
+                float acc = 0.0f, wSum = 0.0f;
+                int y0 = std::max(0, y - radius), y1 = std::min(h - 1, y + radius);
+                for (int yy = y0; yy <= y1; ++yy) {
+                    float v = tmp[static_cast<size_t>(yy) * w + x];
+                    if (v <= 1e-4f) continue;
+                    float ds = float(yy - y);
+                    float dr = v - c;
+                    float wt = std::exp(-ds * ds * inv2Ss2 - dr * dr * inv2Sr2);
+                    acc += v * wt;
+                    wSum += wt;
+                }
+                out[static_cast<size_t>(y) * w + x] = (wSum > 1e-6f) ? (acc / wSum) : c;
+            }
+        }
+        depth01.swap(out);
+    }
+
     void buildDepthMax(int radius = 3) {
         if (!hasDepth || depth01.empty()) return;
         int w = depthImg.w, h = depthImg.h;
@@ -569,12 +624,12 @@ static void bilateralTaubinSmooth(Mesh& m, int iterations, float lambda = 0.45f,
                 continue;
             }
             Vec3 disp = (weightedSum * (1.0f / wSum) - pi) * factor;
-            // On sharp crease vertices (dihedral > ~44 deg), damp displacement along normal
-            // so razor edges and bevel tips do not round off or shrink
-            if (minDot < 0.72f) {
-                float creaseKeep = std::clamp((0.72f - minDot) / 0.40f, 0.0f, 1.0f);
+            // Only lock genuine hard-surface creases (dihedral > ~63 deg, minDot < 0.45)
+            // so 15-35 deg voxel/depth stairsteps on organic anatomy smooth cleanly
+            if (minDot < 0.45f) {
+                float creaseKeep = std::clamp((0.45f - minDot) / 0.35f, 0.0f, 1.0f);
                 Vec3 nComp = ni * dot(disp, ni);
-                disp = disp - nComp * (0.85f * creaseKeep);
+                disp = disp - nComp * (0.75f * creaseKeep);
             }
             tmp[idx] = pi + disp;
         }
@@ -898,13 +953,12 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
 
         const std::vector<Vec3> basePos = m.pos;
         std::vector<Vec3> nextPos(nv);
-        const float lambdaSil = 1.15f;
-        const float lambdaMvs = 0.45f;
-        const float lambdaLap = 0.32f;
-        const float lmMu      = 0.45f;
-        const float huberSil  = 1.5f;   // pixels
-        const float huberMvs  = 0.14f;  // RGB L2
-        const float invSig2   = 1.0f / (0.35f * 0.35f);
+        const float lambdaSil = 0.85f;
+        const float lambdaMvs = 0.16f;
+        const float lambdaLap = 0.50f;
+        const float lmMu      = 0.55f;
+        const float huberSil  = 1.2f;   // pixels
+        const float huberMvs  = 0.12f;  // RGB L2
 
         float lastMeanSilPx = 0.0f;
         size_t lastSilCount = 0;
@@ -955,10 +1009,10 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
                     float absCos = std::abs(cosA);
                     float d2d = vw.sampleSDFPx(u, vv);
 
-                    // 1) Sub-pixel Silhouette Contour Residual (grazing vertices near target contour)
-                    if (absCos < 0.44f) {
+                    // 1) Sub-pixel Silhouette Contour Residual (strictly grazing vertices near target contour)
+                    if (absCos < 0.28f) {
                         float rPx = d2d - targetSdfPx;
-                        if (std::abs(rPx) < 5.5f) {
+                        if (std::abs(rPx) < 3.0f) {
                             float gu = vw.sampleSDFPx(u + 0.5f, vv) - vw.sampleSDFPx(u - 0.5f, vv);
                             float gv = vw.sampleSDFPx(u, vv + 0.5f) - vw.sampleSDFPx(u, vv - 0.5f);
                             float gLen = std::sqrt(gu * gu + gv * gv);
@@ -966,7 +1020,7 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
                                 // Gradient in world-space units (normalized so 1px residual -> worldPerPx step)
                                 Vec3 gDir = (vw.right * gu - vw.up * gv) * (1.0f / gLen);
                                 float rWorld = rPx * worldPerPx;
-                                float wGraz = smoothstep(0.44f, 0.08f, absCos);
+                                float wGraz = smoothstep(0.28f, 0.05f, absCos);
                                 float wHub = (std::abs(rPx) <= huberSil) ? 1.0f : (huberSil / std::abs(rPx));
                                 float w = lambdaSil * wGraz * wHub;
 
@@ -985,8 +1039,8 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
                         }
                     }
 
-                    // 2) Record strictly interior front-facing views for cross-view MVS consistency
-                    if (cosA > 0.22f && d2d < (targetSdfPx - 3.5f) && nVis < 6) {
+                    // 2) Record deep interior front-facing views for cross-view MVS (away from 2D rim outlines)
+                    if (cosA > 0.28f && d2d < (targetSdfPx - 6.0f) && nVis < 6) {
                         visViews[nVis] = v;
                         visU[nVis] = u;
                         visV[nVis] = vv;
@@ -1046,24 +1100,16 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
                     }
                 }
 
-                // 3) Edge-Preserving Bilateral Laplacian Smoothness Regularizer
+                // 3) Isotropic Uniform Laplacian Smoothness Regularizer (prevents row-wise horizontal striping)
                 const auto& nbrs = adj[idx];
                 if (!nbrs.empty()) {
                     Vec3 avgP(0.0f, 0.0f, 0.0f);
-                    float wSum = 0.0f;
-                    for (uint32_t j : nbrs) {
-                        float align = std::max(0.0f, dot(ng, m.nrm[j]));
-                        float w = std::exp(-(1.0f - align) * invSig2);
-                        avgP += m.pos[j] * w;
-                        wSum += w;
-                    }
-                    if (wSum > 1e-6f) {
-                        Vec3 lapDir = avgP * (1.0f / wSum) - p;
-                        A[0] += lambdaLap;
-                        A[3] += lambdaLap;
-                        A[5] += lambdaLap;
-                        b    += lapDir * lambdaLap;
-                    }
+                    for (uint32_t j : nbrs) avgP += m.pos[j];
+                    Vec3 lapDir = avgP * (1.0f / float(nbrs.size())) - p;
+                    A[0] += lambdaLap;
+                    A[3] += lambdaLap;
+                    A[5] += lambdaLap;
+                    b    += lapDir * lambdaLap;
                 }
 
                 Vec3 dp = solveSPD3x3(A, b);
@@ -1576,7 +1622,8 @@ static BakedAtlas bakeUVAtlasAndTextures(
                 if (vw.sampleSDFPx(u, vv) > 2.0f) return false;
                 if (vw.depthScale > 0.0f) {
                     float zPred = vw.depthScale * vw.sampleDepth01(u, vv) + vw.depthBias;
-                    if (z - zPred > 0.065f) return false;
+                    // Symmetric two-sided depth check: rejects BOTH foreground-over-background AND background-behind-foreground (e.g. hip behind hand)
+                    if (std::abs(z - zPred) > 0.065f) return false;
                 }
                 return true;
             };
@@ -1824,9 +1871,9 @@ static BakedAtlas bakeUVAtlasAndTextures(
                         float depthGate = 1.0f;
                         if (vw.depthScale > 0.0f) {
                             float zPred = vw.depthScale * vw.sampleDepth01(pu, pv) + vw.depthBias;
-                            float frontGap = pz - zPred;
-                            if (frontGap > 0.055f) continue;
-                            depthGate = smoothstep(0.055f, 0.022f, frontGap) * smoothstep(0.16f, 0.06f, std::abs(frontGap));
+                            float absGap = std::abs(pz - zPred);
+                            if (absGap > 0.060f) continue;
+                            depthGate = smoothstep(0.060f, 0.022f, absGap);
                             if (depthGate <= 1e-4f) continue;
                         }
 
@@ -2216,8 +2263,8 @@ struct Config {
     int grid = 224;
     float depthCarveWeight = 0.35f;
     std::string layout = "auto";
-    int sdfBlurPasses = 1;
-    int smoothIters = 4;
+    int sdfBlurPasses = 2;
+    int smoothIters = 6;
     float relief = 0.005f;
     float sdfOffset = 0.0f;
     int refineIters = 4;
@@ -2775,6 +2822,8 @@ int main(int argc, char** argv) {
                         << dP5 << ", " << dP95 << "] -> [0, 1]\n";
                 }
             }
+            // Bilateral pre-filter removes 8-bit quantization staircases (63-80 levels) while keeping real occlusion steps sharp
+            views[v].bilateralFilterDepth(4, 0.075f);
 
             // Collect (depth01, hull_front_z) samples on interior pixels
             std::vector<float> dSamples, zSamples;
@@ -2807,7 +2856,9 @@ int main(int argc, char** argv) {
                     if (scale > 0.05f && scale <= 2.4f) {
                         views[v].depthScale = scale;
                         views[v].depthBias  = zHi - scale * dHi;
-                        views[v].buildDepthMax(4);
+                        // Tighter 2px dilation on Front/Back prevents bust depth from bleeding across armpits onto upper arms
+                        int maxRad = (views[v].name == "Front" || views[v].name == "Back") ? 2 : 3;
+                        views[v].buildDepthMax(maxRad);
                         log << "  Depth calibrated (" << views[v].name << "): scale="
                             << views[v].depthScale << ", bias=" << views[v].depthBias
                             << " (n=" << dSamples.size() << ")\n";
@@ -2822,13 +2873,17 @@ int main(int argc, char** argv) {
             }
         }
 
-        // 1) Gradient-gated gentle depth carving (surface curvature)
-        // 2) Conservative dilated-max free-space occlusion carving (cuts ghost limb/gauntlet/spout extrusions
-        //    in front of background torso/skirt/thigh without ever nicking foreground silhouettes!)
-        const float tol = 0.025f;
-        const float freeSpaceTol = 0.045f;
+        // Smooth C1 Eikonal Depth Carving:
+        // 1) tanh-bounded gentle surface-curvature carving (preserves unit SDF slope, zero staircase cliffs)
+        // 2) C1 polynomial smooth-max (smax) dilated-max free-space occlusion carving (severs arm/bust/braid extrusions with zero non-manifold pinches)
+        const float tol = 0.028f;
+        const float freeSpaceTol = useCalibRef ? 0.042f : 0.055f;
         const float offsetMargin = std::max(0.0f, -cfg.sdfOffset);
         const float depthCarveWeight = cfg.depthCarveWeight;
+        const float voxelSize = 2.0f / float(N - 1);
+        const float smaxK = 2.0f * voxelSize;
+        const float gentleCap = std::max(0.01f, 0.10f * depthCarveWeight);
+        const float freeScale = (depthCarveWeight > 0.02f) ? 0.92f : 0.0f;
 
         #ifdef _OPENMP
         #pragma omp parallel for schedule(dynamic)
@@ -2849,27 +2904,33 @@ int main(int argc, char** argv) {
                         float d2d = views[v].sampleSDFPx(u, vv);
                         if (d2d > 0.5f) continue;
                         float d01 = views[v].sampleDepth01(u, vv);
-                        // Gentle surface-curvature carving (gradient-gated to avoid 1-2px edge noise)
+                        // Gentle tanh-bounded surface-curvature carving (preserves smooth Eikonal gradient)
                         float gx = views[v].sampleDepth01(u + 3.0f, vv) - views[v].sampleDepth01(u - 3.0f, vv);
                         float gy = views[v].sampleDepth01(u, vv + 3.0f) - views[v].sampleDepth01(u, vv - 3.0f);
                         float grad = std::sqrt(gx * gx + gy * gy);
                         float gradW = 1.0f - smoothstep(0.05f, 0.16f, grad);
-                        float rimW = smoothstep(0.5f, -3.5f, d2d);
+                        float rimW = smoothstep(0.5f, -4.0f, d2d);
                         float w = gradW * rimW;
                         if (w > 1e-4f) {
                             float zPred = views[v].depthScale * d01 + views[v].depthBias;
-                            float excess = (z - (zPred + tol)) * depthCarveWeight * w;
-                            if (excess > s) s = excess;
+                            float deltaZ = z - (zPred + tol);
+                            if (deltaZ > 0.0f) {
+                                // Smoothly bounded carve depth via tanh + unit-slope Eikonal plane via C1 smax
+                                float boundedShift = gentleCap * std::tanh((deltaZ * depthCarveWeight) / gentleCap) * w;
+                                float sPlane = s + boundedShift * 2.0f;
+                                if (deltaZ < sPlane) sPlane = deltaZ;
+                                s = smax(s, sPlane, smaxK);
+                            }
                         }
-                        // Conservative free-space occlusion carving using 3px-dilated local max depth
-                        // If a voxel is significantly closer to camera v than ANY surface within 3px of (u,vv),
-                        // it is guaranteed empty space (e.g. ghost gauntlet/hand extrusion in front of skirt/thigh).
-                        float dMax = views[v].sampleDepthMax01(u, vv);
-                        float zPredMax = views[v].depthScale * dMax + views[v].depthBias;
-                        float freeGap = z - (zPredMax + freeSpaceTol);
-                        if (freeGap > 0.0f) {
-                            float freeExcess = freeGap * 0.95f + offsetMargin;
-                            if (freeExcess > s) s = freeExcess;
+                        // Conservative free-space occlusion carving (scaled cleanly with depthCarveWeight & combined via C1 smax)
+                        if (freeScale > 1e-3f) {
+                            float dMax = views[v].sampleDepthMax01(u, vv);
+                            float zPredMax = views[v].depthScale * dMax + views[v].depthBias;
+                            float freeGap = z - (zPredMax + freeSpaceTol);
+                            if (freeGap > 0.0f) {
+                                float freePlane = (freeGap + offsetMargin) * freeScale;
+                                s = smax(s, freePlane, smaxK);
+                            }
                         }
                     }
                     sdf[id] = s;
@@ -2993,8 +3054,8 @@ int main(int argc, char** argv) {
     // Step 3.5: Prune floating micro-specks while preserving disjoint multi-part components (boots, bracers, twin pigtails)
     keepSignificantComponents(mesh, log, 200);
 
-    // Step 4: Edge-Preserving Bilateral Taubin Fairing
-    bilateralTaubinSmooth(mesh, cfg.smoothIters, 0.45f, -0.47f, 0.38f);
+    // Step 4: Edge-Preserving Bilateral Taubin Fairing (softer sigmaN=0.55 removes voxel terraces while keeping 90-deg edges crisp)
+    bilateralTaubinSmooth(mesh, cfg.smoothIters, 0.45f, -0.47f, 0.55f);
     computeVertexNormals(mesh);
 
     // Step 4.1: Base-Constrained 3D Alignment & Clearance Renormalization (tailors outfit/hair cleanly onto base)
@@ -3076,21 +3137,24 @@ int main(int argc, char** argv) {
             float rimW = smoothstep(0.0f, -5.0f, d2d);
             float rimFactor = 0.05f + 0.95f * rimW;
 
-            // Strict depth-layer consistency gate: if the vertex sits closer to camera v than what
-            // view v's depth map sees at (u,vv) (e.g. foreground gauntlet overlapping background waist potion),
-            // reject view v completely so background textures never bleed onto foreground limbs!
+            // Symmetric two-sided depth-layer gate: rejects BOTH foreground-over-background AND background-behind-foreground
+            // (eliminates ghost hand/fingers bleeding onto outer hip/flank!)
             float depthGate = 1.0f;
             if (views[v].depthScale > 0.0f) {
                 float zPred = views[v].depthScale * views[v].sampleDepth01(u, vv) + views[v].depthBias;
-                float frontGap = z - zPred;
-                if (frontGap > 0.055f) continue;
-                depthGate = smoothstep(0.055f, 0.022f, frontGap) * smoothstep(0.16f, 0.06f, std::abs(frontGap));
+                float absGap = std::abs(z - zPred);
+                if (absGap > 0.060f) continue;
+                depthGate = smoothstep(0.060f, 0.022f, absGap);
                 if (depthGate <= 1e-4f) continue;
             }
 
+            // Track whether this vertex has clean strictly-interior color (away from dark 2D ink outlines / warm rim AO)
             float wC = std::pow(cosA, 4.0f) * rimFactor * depthGate;
             colAcc += views[v].albedo.sampleRGBBilinear(u, vv) * wC;
             colW += wC;
+            if (d2d <= -5.0f && cosA > 0.22f && depthGate > 0.5f) {
+                hasValidCol[idx] = 1;
+            }
 
             if (useNormal && views[v].hasNormal) {
                 float wN = std::pow(cosA, 3.0f) * rimFactor * depthGate;
@@ -3104,7 +3168,6 @@ int main(int argc, char** argv) {
 
         if (colW > 1e-6f) {
             mesh.col[idx] = colAcc * (1.0f / colW);
-            hasValidCol[idx] = 1;
         }
 
         if (useNormal) {
