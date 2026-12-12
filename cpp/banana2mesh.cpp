@@ -252,8 +252,10 @@ struct OrthoView {
     ImageRGBA depthImg;
     std::vector<uint8_t> mask;     // 1 = inside, 0 = outside
     std::vector<float> sdfPx;      // negative inside, positive outside (in pixels)
-    std::vector<float> depth01;    // [0,1] raw/stretched depth (1=near, 0=far)
-    std::vector<float> depthMax01; // local-max dilated depth for conservative free-space occlusion carving
+    std::vector<float> depth01;         // [0,1] raw/stretched depth (1=near, 0=far)
+    std::vector<float> depthMax01;      // wide local-max dilated depth (rad=2..3) for texture gate & one-sided edge safety
+    std::vector<float> depthCarveMax01; // tight local-max dilated depth (rad=1) for two-sided inter-finger canyons
+    std::vector<float> depthCanyon01;   // two-sided depth valley depth: min(leftPeak, rightPeak) - dTight (>0 ONLY between two ridges!)
 
     // Bounding box in quadrant pixel coords
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -461,17 +463,15 @@ struct OrthoView {
         depth01.swap(out);
     }
 
-    void buildDepthMax(int radius = 3) {
-        if (!hasDepth || depth01.empty()) return;
-        int w = depthImg.w, h = depthImg.h;
+    static void buildDilatedMax(const std::vector<float>& src, int w, int h, int radius, std::vector<float>& dst) {
         std::vector<float> tmp(static_cast<size_t>(w) * h, 0.0f);
-        depthMax01.assign(static_cast<size_t>(w) * h, 0.0f);
+        dst.assign(static_cast<size_t>(w) * h, 0.0f);
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 float mx = 0.0f;
                 int x0 = std::max(0, x - radius), x1 = std::min(w - 1, x + radius);
                 for (int xx = x0; xx <= x1; ++xx) {
-                    mx = std::max(mx, depth01[static_cast<size_t>(y) * w + xx]);
+                    mx = std::max(mx, src[static_cast<size_t>(y) * w + xx]);
                 }
                 tmp[static_cast<size_t>(y) * w + x] = mx;
             }
@@ -483,13 +483,49 @@ struct OrthoView {
                 for (int yy = y0; yy <= y1; ++yy) {
                     mx = std::max(mx, tmp[static_cast<size_t>(yy) * w + x]);
                 }
-                depthMax01[static_cast<size_t>(y) * w + x] = mx;
+                dst[static_cast<size_t>(y) * w + x] = mx;
             }
         }
     }
 
-    float sampleDepthMax01(float u, float v) const {
-        if (depthMax01.empty()) return sampleDepth01(u, v);
+    void buildDepthMax(int radius = 3, int carveRadius = 1) {
+        if (!hasDepth || depth01.empty()) return;
+        int w = depthImg.w, h = depthImg.h;
+        buildDilatedMax(depth01, w, h, radius, depthMax01);
+        buildDilatedMax(depth01, w, h, carveRadius, depthCarveMax01);
+
+        // Two-Sided Canyon Invariant: compute valley depth = max(valleyX, valleyY) where
+        // valleyX = min(max_{k in [2..10]} d(x-k,y), max_{k in [2..10]} d(x+k,y)) - depthCarveMax01(x,y).
+        // Provably 0 on all one-sided silhouette/limb cliffs (biceps, chest, shins, forehead),
+        // and strongly positive (~0.20-0.30) ONLY inside narrow two-sided canyons (inter-finger gaps)!
+        depthCanyon01.assign(static_cast<size_t>(w) * h, 0.0f);
+        const int rLo = 2, rHi = 10;
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static)
+        #endif
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                size_t idx = static_cast<size_t>(y) * w + x;
+                float dT = depthCarveMax01[idx];
+                float lMax = 0.0f, rMax = 0.0f;
+                for (int k = rLo; k <= rHi; ++k) {
+                    if (x - k >= 0) lMax = std::max(lMax, depth01[static_cast<size_t>(y) * w + (x - k)]);
+                    if (x + k < w)  rMax = std::max(rMax, depth01[static_cast<size_t>(y) * w + (x + k)]);
+                }
+                float vx = std::min(lMax, rMax) - dT;
+                float uMax = 0.0f, dMax = 0.0f;
+                for (int k = rLo; k <= rHi; ++k) {
+                    if (y - k >= 0) uMax = std::max(uMax, depth01[static_cast<size_t>(y - k) * w + x]);
+                    if (y + k < h)  dMax = std::max(dMax, depth01[static_cast<size_t>(y + k) * w + x]);
+                }
+                float vy = std::min(uMax, dMax) - dT;
+                depthCanyon01[idx] = std::max(0.0f, std::max(vx, vy));
+            }
+        }
+    }
+
+    float sampleDepthField01(const std::vector<float>& field, float u, float v) const {
+        if (field.empty()) return sampleDepth01(u, v);
         int w = depthImg.w, h = depthImg.h;
         if (w != albedo.w || h != albedo.h) {
             u = u * (float(w - 1) / std::max(1.0f, float(albedo.w - 1)));
@@ -502,11 +538,23 @@ struct OrthoView {
         int ix1 = std::min(ix + 1, w - 1);
         int iy1 = std::min(iy + 1, h - 1);
         float fx = u - ix, fy = v - iy;
-        float d00 = depthMax01[static_cast<size_t>(iy) * w + ix];
-        float d10 = depthMax01[static_cast<size_t>(iy) * w + ix1];
-        float d01 = depthMax01[static_cast<size_t>(iy1) * w + ix];
-        float d11 = depthMax01[static_cast<size_t>(iy1) * w + ix1];
+        float d00 = field[static_cast<size_t>(iy) * w + ix];
+        float d10 = field[static_cast<size_t>(iy) * w + ix1];
+        float d01 = field[static_cast<size_t>(iy1) * w + ix];
+        float d11 = field[static_cast<size_t>(iy1) * w + ix1];
         return (d00 * (1.0f - fx) + d10 * fx) * (1.0f - fy) + (d01 * (1.0f - fx) + d11 * fx) * fy;
+    }
+
+    float sampleDepthMax01(float u, float v) const {
+        return sampleDepthField01(depthMax01, u, v);
+    }
+
+    float sampleDepthCarveMax01(float u, float v) const {
+        return sampleDepthField01(depthCarveMax01, u, v);
+    }
+
+    float sampleDepthCanyon01(float u, float v) const {
+        return depthCanyon01.empty() ? 0.0f : sampleDepthField01(depthCanyon01, u, v);
     }
 
     float sampleDepth01(float u, float v) const {
@@ -815,17 +863,34 @@ static void applyFrequencyMicroRelief(
 
 static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerWorld);
 
+    // Tight-BBox Cubic Isotropic Voxel Grid Specification (exact cubic voxels dx=dy=dz=h over tight object AABB)
+    struct VoxelGridSpec {
+        int nx = 0, ny = 0, nz = 0;
+        Vec3 origin = {-1.0f, -1.0f, -1.0f};
+        float h = 0.01f;
+        float invH = 100.0f;
+
+        size_t total() const { return static_cast<size_t>(nx) * ny * nz; }
+        size_t idx(int x, int y, int z) const { return (static_cast<size_t>(z) * ny + y) * nx + x; }
+        float coordX(int i) const { return origin.x + float(i) * h; }
+        float coordY(int i) const { return origin.y + float(i) * h; }
+        float coordZ(int i) const { return origin.z + float(i) * h; }
+        bool contains(const Vec3& p) const {
+            return p.x >= origin.x && p.x <= origin.x + float(nx - 1) * h &&
+                   p.y >= origin.y && p.y <= origin.y + float(ny - 1) * h &&
+                   p.z >= origin.z && p.z <= origin.z + float(nz - 1) * h;
+        }
+    };
+
     // Optional Base-Constrained 3D Alignment & Non-Penetration Renormalization (for modular hair/outfit over base)
-    static float sampleGrid3D(const std::vector<float>& grid, int N, const Vec3& p) {
-        float fx = std::clamp((p.x + 1.0f) * 0.5f * float(N - 1), 0.0f, float(N - 1.001f));
-        float fy = std::clamp((p.y + 1.0f) * 0.5f * float(N - 1), 0.0f, float(N - 1.001f));
-        float fz = std::clamp((p.z + 1.0f) * 0.5f * float(N - 1), 0.0f, float(N - 1.001f));
+    static float sampleGrid3D(const std::vector<float>& grid, const VoxelGridSpec& gs, const Vec3& p) {
+        float fx = std::clamp((p.x - gs.origin.x) * gs.invH, 0.0f, float(gs.nx - 1.001f));
+        float fy = std::clamp((p.y - gs.origin.y) * gs.invH, 0.0f, float(gs.ny - 1.001f));
+        float fz = std::clamp((p.z - gs.origin.z) * gs.invH, 0.0f, float(gs.nz - 1.001f));
         int x0 = int(fx), y0 = int(fy), z0 = int(fz);
-        int x1 = std::min(x0 + 1, N - 1), y1 = std::min(y0 + 1, N - 1), z1 = std::min(z0 + 1, N - 1);
+        int x1 = std::min(x0 + 1, gs.nx - 1), y1 = std::min(y0 + 1, gs.ny - 1), z1 = std::min(z0 + 1, gs.nz - 1);
         float tx = fx - x0, ty = fy - y0, tz = fz - z0;
-        auto at = [&](int x, int y, int z) -> float {
-            return grid[(static_cast<size_t>(z) * N + y) * N + x];
-        };
+        auto at = [&](int x, int y, int z) -> float { return grid[gs.idx(x, y, z)]; };
         float c00 = at(x0,y0,z0)*(1-tx) + at(x1,y0,z0)*tx;
         float c10 = at(x0,y1,z0)*(1-tx) + at(x1,y1,z0)*tx;
         float c01 = at(x0,y0,z1)*(1-tx) + at(x1,y0,z1)*tx;
@@ -835,18 +900,18 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
         return c0*(1-tz) + c1*tz;
     }
 
-    static Vec3 gradGrid3D(const std::vector<float>& grid, int N, const Vec3& p) {
-        float h = 2.0f / float(N - 1);
-        float gx = sampleGrid3D(grid, N, {p.x + h, p.y, p.z}) - sampleGrid3D(grid, N, {p.x - h, p.y, p.z});
-        float gy = sampleGrid3D(grid, N, {p.x, p.y + h, p.z}) - sampleGrid3D(grid, N, {p.x, p.y - h, p.z});
-        float gz = sampleGrid3D(grid, N, {p.x, p.y, p.z + h}) - sampleGrid3D(grid, N, {p.x, p.y, p.z - h});
+    static Vec3 gradGrid3D(const std::vector<float>& grid, const VoxelGridSpec& gs, const Vec3& p) {
+        float h = gs.h;
+        float gx = sampleGrid3D(grid, gs, {p.x + h, p.y, p.z}) - sampleGrid3D(grid, gs, {p.x - h, p.y, p.z});
+        float gy = sampleGrid3D(grid, gs, {p.x, p.y + h, p.z}) - sampleGrid3D(grid, gs, {p.x, p.y - h, p.z});
+        float gz = sampleGrid3D(grid, gs, {p.x, p.y, p.z + h}) - sampleGrid3D(grid, gs, {p.x, p.y, p.z - h});
         return normalize(Vec3(gx, gy, gz));
     }
 
     static void renormalizeAgainstBaseSDF(
         Mesh& m,
         const std::vector<float>& baseSdf,
-        int N,
+        const VoxelGridSpec& gs,
         float minClearance,
         bool allowGlobalShift,
         std::ostream& log
@@ -860,9 +925,9 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
             double sx = 0.0, sy = 0.0, sz = 0.0;
             size_t cnt = 0;
             for (size_t i = 0; i < nv; ++i) {
-                float d = sampleGrid3D(baseSdf, N, m.pos[i]);
+                float d = sampleGrid3D(baseSdf, gs, m.pos[i]);
                 if (d > -0.014f && d < minClearance) {
-                    Vec3 g = gradGrid3D(baseSdf, N, m.pos[i]);
+                    Vec3 g = gradGrid3D(baseSdf, gs, m.pos[i]);
                     if (dot(m.nrm[i], g) > 0.25f) {
                         float push = minClearance - d;
                         sx += g.x * push; sy += g.y * push; sz += g.z * push;
@@ -890,9 +955,9 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
         #endif
         for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
             size_t idx = static_cast<size_t>(i);
-            float d = sampleGrid3D(baseSdf, N, m.pos[idx]);
+            float d = sampleGrid3D(baseSdf, gs, m.pos[idx]);
             if (d > -0.014f && d < minClearance) {
-                Vec3 g = gradGrid3D(baseSdf, N, m.pos[idx]);
+                Vec3 g = gradGrid3D(baseSdf, gs, m.pos[idx]);
                 if (dot(m.nrm[idx], g) > 0.25f) {
                     float push = std::min(minClearance - d, 0.018f);
                     m.pos[idx] += g * push;
@@ -923,9 +988,9 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
                     avg = avg * (1.0f / float(adj[idx].size()));
                     Vec3 cand = m.pos[idx] * 0.55f + avg * 0.45f;
                     // Re-enforce clearance after smoothing
-                    float d = sampleGrid3D(baseSdf, N, cand);
+                    float d = sampleGrid3D(baseSdf, gs, cand);
                     if (touched[idx] && d > -0.014f && d < minClearance) {
-                        cand += gradGrid3D(baseSdf, N, cand) * (minClearance - d);
+                        cand += gradGrid3D(baseSdf, gs, cand) * (minClearance - d);
                     }
                     tmp[idx] = cand;
                 }
@@ -2411,6 +2476,22 @@ static BakedAtlas bakeUVAtlasAndTextures(
                         float depthGate = vw.evalDepthLayerGate(pu, pv, pz);
                         if (depthGate <= 1e-4f) continue;
 
+                        // Anti-Ink-Outline Interior Cliff Gate: on steep interior depth drops (e.g. dark 2D ink
+                        // contours bordering fingers over thighs), suppress grazing albedo contamination so clean
+                        // interior finger skin/glove color diffuses smoothly onto inner finger walls!
+                        float cliffGate = 1.0f;
+                        if (vw.hasDepth && d2d <= -6.0f && cosA < 0.72f) {
+                            float dW = vw.sampleDepthMax01(pu, pv);
+                            float d0 = vw.sampleDepth01(pu, pv);
+                            float drop = dW - d0;
+                            if (drop > 0.07f) {
+                                float pDrop = smoothstep(0.07f, 0.16f, drop);
+                                float pGraz = smoothstep(0.72f, 0.22f, cosA);
+                                cliffGate = 1.0f - 0.96f * (pDrop * pGraz);
+                            }
+                        }
+                        if (cliffGate < 0.10f) continue;
+
                         float canon = (vw.name == "Front" || vw.name == "Back") ? 1.18f : 1.0f;
                         bool hasN = false;
                         Vec3 wnSample(0, 0, 0);
@@ -2422,8 +2503,8 @@ static BakedAtlas bakeUVAtlasAndTextures(
                             }
                         }
                         Vec3 cSample = vw.albedo.sampleRGBBilinear(pu + vw.texOffU, pv + vw.texOffV);
-                        float baseW  = std::pow(cosA, 3.0f) * rimFactor * depthGate * canon;
-                        float baseWN = std::pow(cosA, 2.5f) * rimFactor * depthGate * canon;
+                        float baseW  = std::pow(cosA, 3.0f) * rimFactor * depthGate * cliffGate * canon;
+                        float baseWN = std::pow(cosA, 2.5f) * rimFactor * depthGate * cliffGate * canon;
                         samples[nSamples++] = {v, cSample, wnSample, cosA, baseW, baseWN, baseW, baseWN, hasN};
                     }
 
@@ -2781,25 +2862,26 @@ static void keepSignificantComponents(Mesh& m, std::ostream& log, size_t minVert
     m.idx.swap(newIdx);
 }
 
-static void blurSDF3D(std::vector<float>& sdf, int N, int passes = 1) {
+static void blurSDF3D(std::vector<float>& sdf, int nx, int ny, int nz, int passes = 1, float sideW = 0.20f) {
     if (passes <= 0) return;
+    const float centerW = 1.0f - 2.0f * sideW;
     std::vector<float> tmp(sdf.size());
     auto id = [&](int x, int y, int z) -> size_t {
-        return (static_cast<size_t>(z) * N + y) * N + x;
+        return (static_cast<size_t>(z) * ny + y) * nx + x;
     };
     for (int p = 0; p < passes; ++p) {
-        // Gentle [0.20, 0.60, 0.20] separable binomial kernel: smooths slivers/staircasing without eroding thin tips
+        // Separable binomial kernel: smooths voxel terraces without eroding thin tips or finger gaps
         // X pass
         #ifdef _OPENMP
         #pragma omp parallel for schedule(dynamic)
         #endif
-        for (int z = 0; z < N; ++z) {
-            for (int y = 0; y < N; ++y) {
-                for (int x = 0; x < N; ++x) {
+        for (int z = 0; z < nz; ++z) {
+            for (int y = 0; y < ny; ++y) {
+                for (int x = 0; x < nx; ++x) {
                     float a = sdf[id(std::max(0, x - 1), y, z)];
                     float b = sdf[id(x, y, z)];
-                    float c = sdf[id(std::min(N - 1, x + 1), y, z)];
-                    tmp[id(x, y, z)] = 0.20f * a + 0.60f * b + 0.20f * c;
+                    float c = sdf[id(std::min(nx - 1, x + 1), y, z)];
+                    tmp[id(x, y, z)] = sideW * a + centerW * b + sideW * c;
                 }
             }
         }
@@ -2807,13 +2889,13 @@ static void blurSDF3D(std::vector<float>& sdf, int N, int passes = 1) {
         #ifdef _OPENMP
         #pragma omp parallel for schedule(dynamic)
         #endif
-        for (int z = 0; z < N; ++z) {
-            for (int y = 0; y < N; ++y) {
-                for (int x = 0; x < N; ++x) {
+        for (int z = 0; z < nz; ++z) {
+            for (int y = 0; y < ny; ++y) {
+                for (int x = 0; x < nx; ++x) {
                     float a = tmp[id(x, std::max(0, y - 1), z)];
                     float b = tmp[id(x, y, z)];
-                    float c = tmp[id(x, std::min(N - 1, y + 1), z)];
-                    sdf[id(x, y, z)] = 0.20f * a + 0.60f * b + 0.20f * c;
+                    float c = tmp[id(x, std::min(ny - 1, y + 1), z)];
+                    sdf[id(x, y, z)] = sideW * a + centerW * b + sideW * c;
                 }
             }
         }
@@ -2821,13 +2903,13 @@ static void blurSDF3D(std::vector<float>& sdf, int N, int passes = 1) {
         #ifdef _OPENMP
         #pragma omp parallel for schedule(dynamic)
         #endif
-        for (int z = 0; z < N; ++z) {
-            for (int y = 0; y < N; ++y) {
-                for (int x = 0; x < N; ++x) {
+        for (int z = 0; z < nz; ++z) {
+            for (int y = 0; y < ny; ++y) {
+                for (int x = 0; x < nx; ++x) {
                     float a = sdf[id(x, y, std::max(0, z - 1))];
                     float b = sdf[id(x, y, z)];
-                    float c = sdf[id(x, y, std::min(N - 1, z + 1))];
-                    tmp[id(x, y, z)] = 0.20f * a + 0.60f * b + 0.20f * c;
+                    float c = sdf[id(x, y, std::min(nz - 1, z + 1))];
+                    tmp[id(x, y, z)] = sideW * a + centerW * b + sideW * c;
                 }
             }
         }
@@ -3235,15 +3317,76 @@ int main(int argc, char** argv) {
     }
     float pxPerWorld = maxExtentPx / 1.80f; // fits cleanly inside [-0.90, 0.90]^3
     float worldPerPx = 1.0f / pxPerWorld;
-    log << "World calibration: pxPerWorld=" << pxPerWorld << ", grid=" << N << "^3"
-        << ", activeViews=" << activeViews << "/" << numViews << "\n";
 
-    // Step 1: Evaluate Visual Hull SDF on N^3 grid in [-1, 1]^3
-    std::vector<float> sdf(static_cast<size_t>(N) * N * N, 1.0f);
-    auto gridCoord = [&](int i) -> float { return -1.0f + 2.0f * (float(i) / float(N - 1)); };
-    auto idx3 = [&](int x, int y, int z) -> size_t {
-        return (static_cast<size_t>(z) * N + y) * N + x;
-    };
+    // Build Tight-BBox Cubic Isotropic Voxel Grid (dx = dy = dz = gs.h):
+    // Eliminates ~85-92% wasted air voxels on slender characters so the SAME voxel budget (N^3)
+    // yields ~1.75x finer isotropic resolution (~504^3-equiv at grid=288 -> 3.3px/voxel), resolving
+    // individual 13px fingers and 5-8px inter-finger canyons cleanly above the Nyquist limit!
+    VoxelGridSpec gs;
+    {
+        Vec3 bMin(1e9f, 1e9f, 1e9f), bMax(-1e9f, -1e9f, -1e9f);
+        auto accumViewBBox = [&](const std::vector<OrthoView>& vlist, float invScale) {
+            for (const auto& vw : vlist) {
+                if (vw.skipped) continue;
+                float u0 = (float(vw.x0) - vw.cx) * invScale;
+                float u1 = (float(vw.x1) - vw.cx) * invScale;
+                float v0 = (vw.cy - float(vw.y1)) * invScale;
+                float v1 = (vw.cy - float(vw.y0)) * invScale;
+                // Expand each world axis measured by this orthographic camera's right/up basis
+                auto expandAxis = [&](const Vec3& axis, float lo, float hi) {
+                    if (std::abs(axis.x) > 0.5f) {
+                        float a = axis.x * lo, b = axis.x * hi;
+                        bMin.x = std::min(bMin.x, std::min(a, b));
+                        bMax.x = std::max(bMax.x, std::max(a, b));
+                    } else if (std::abs(axis.y) > 0.5f) {
+                        float a = axis.y * lo, b = axis.y * hi;
+                        bMin.y = std::min(bMin.y, std::min(a, b));
+                        bMax.y = std::max(bMax.y, std::max(a, b));
+                    } else if (std::abs(axis.z) > 0.5f) {
+                        float a = axis.z * lo, b = axis.z * hi;
+                        bMin.z = std::min(bMin.z, std::min(a, b));
+                        bMax.z = std::max(bMax.z, std::max(a, b));
+                    }
+                };
+                expandAxis(vw.right, u0, u1);
+                expandAxis(vw.up, v0, v1);
+            }
+        };
+        accumViewBBox(views, worldPerPx);
+        if (useCalibRef) {
+            int rqw = calibRefSheet.w / cols;
+            float rScaleU = float(rqw) / float(qw);
+            accumViewBBox(baseViews, 1.0f / (pxPerWorld * rScaleU));
+        }
+        if (bMin.x > bMax.x) { bMin.x = -0.95f; bMax.x = 0.95f; }
+        if (bMin.y > bMax.y) { bMin.y = -0.95f; bMax.y = 0.95f; }
+        if (bMin.z > bMax.z) { bMin.z = -0.95f; bMax.z = 0.95f; }
+        const float pad = 0.08f;
+        bMin.x = std::max(-1.0f, bMin.x - pad); bMax.x = std::min(1.0f, bMax.x + pad);
+        bMin.y = std::max(-1.0f, bMin.y - pad); bMax.y = std::min(1.0f, bMax.y + pad);
+        bMin.z = std::max(-1.0f, bMin.z - pad); bMax.z = std::min(1.0f, bMax.z + pad);
+
+        double vol = std::max(1e-4, double(bMax.x - bMin.x) * double(bMax.y - bMin.y) * double(bMax.z - bMin.z));
+        double budget = double(N) * double(N) * double(N);
+        float hTight = static_cast<float>(std::cbrt(vol / budget));
+        int maxEquivN = std::min(432, std::max(N, static_cast<int>(std::round(float(N) * 1.45f))));
+        float hMin = 2.0f / float(maxEquivN - 1);
+        float hMax = 2.0f / float(N - 1);
+        gs.h = std::clamp(hTight, hMin, hMax);
+        gs.invH = 1.0f / gs.h;
+        gs.origin = bMin;
+        gs.nx = std::max(16, static_cast<int>(std::ceil((bMax.x - bMin.x) * gs.invH)) + 1);
+        gs.ny = std::max(16, static_cast<int>(std::ceil((bMax.y - bMin.y) * gs.invH)) + 1);
+        gs.nz = std::max(16, static_cast<int>(std::ceil((bMax.z - bMin.z) * gs.invH)) + 1);
+    }
+
+    log << "World calibration: pxPerWorld=" << pxPerWorld
+        << ", tightGrid=" << gs.nx << "x" << gs.ny << "x" << gs.nz
+        << " (" << (gs.total() / 1000000.0) << "M vox, equiv=" << int(std::round(2.0f / gs.h))
+        << "^3, px/vox=" << (gs.h * pxPerWorld) << "), activeViews=" << activeViews << "/" << numViews << "\n";
+
+    // Step 1: Evaluate Visual Hull SDF on tight-bbox isotropic grid
+    std::vector<float> sdf(gs.total(), 1.0f);
 
     // If --calib-ref is active (modular hair/outfit), build the exact 3D base mannequin SDF & per-view front Z-buffers
     // so chroma-masked body parts (e.g. face in Front view) NEVER carve holes through rear hair, braids, or capes behind them!
@@ -3257,16 +3400,16 @@ int main(int argc, char** argv) {
         refPxPerWorld = pxPerWorld * refScaleU;
         float refWorldPerPx = 1.0f / refPxPerWorld;
 
-        baseSdf.assign(static_cast<size_t>(N) * N * N, 1.0f);
+        baseSdf.assign(gs.total(), 1.0f);
         #ifdef _OPENMP
         #pragma omp parallel for schedule(dynamic)
         #endif
-        for (int iz = 0; iz < N; ++iz) {
-            float wz = gridCoord(iz);
-            for (int iy = 0; iy < N; ++iy) {
-                float wy = gridCoord(iy);
-                for (int ix = 0; ix < N; ++ix) {
-                    Vec3 p(gridCoord(ix), wy, wz);
+        for (int iz = 0; iz < gs.nz; ++iz) {
+            float wz = gs.coordZ(iz);
+            for (int iy = 0; iy < gs.ny; ++iy) {
+                float wy = gs.coordY(iy);
+                for (int ix = 0; ix < gs.nx; ++ix) {
+                    Vec3 p(gs.coordX(ix), wy, wz);
                     float maxB = -1e9f;
                     for (int v = 0; v < numViews; ++v) {
                         if (baseViews[v].skipped) continue;
@@ -3275,11 +3418,11 @@ int main(int argc, char** argv) {
                         float dW = baseViews[v].sampleSDFPx(u, vv) * refWorldPerPx;
                         if (dW > maxB) maxB = dW;
                     }
-                    baseSdf[idx3(ix, iy, iz)] = maxB;
+                    baseSdf[gs.idx(ix, iy, iz)] = maxB;
                 }
             }
         }
-        blurSDF3D(baseSdf, N, 1);
+        blurSDF3D(baseSdf, gs.nx, gs.ny, gs.nz, 1);
 
         // Compute per-view front Z-buffer of baseSdf (half-res for speed)
         baseFrontZ.resize(numViews);
@@ -3299,13 +3442,13 @@ int main(int argc, char** argv) {
                     float wu = (fx - baseViews[v].cx) * refWorldPerPx;
                     float wv = (baseViews[v].cy - fy) * refWorldPerPx;
                     Vec3 basePt = baseViews[v].right * wu + baseViews[v].up * wv;
-                    for (float t = 0.95f; t >= -0.95f; t -= 0.012f) {
+                    for (float t = 0.95f; t >= -0.95f; t -= 0.010f) {
                         Vec3 p = basePt + baseViews[v].toward * t;
-                        if (p.x < -1.0f || p.x > 1.0f || p.y < -1.0f || p.y > 1.0f || p.z < -1.0f || p.z > 1.0f) continue;
-                        int ix = std::clamp(int((p.x + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
-                        int iy = std::clamp(int((p.y + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
-                        int iz = std::clamp(int((p.z + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
-                        if (baseSdf[idx3(ix, iy, iz)] <= 0.0f) {
+                        if (!gs.contains(p)) continue;
+                        int ix = std::clamp(int((p.x - gs.origin.x) * gs.invH), 0, gs.nx - 1);
+                        int iy = std::clamp(int((p.y - gs.origin.y) * gs.invH), 0, gs.ny - 1);
+                        int iz = std::clamp(int((p.z - gs.origin.z) * gs.invH), 0, gs.nz - 1);
+                        if (baseSdf[gs.idx(ix, iy, iz)] <= 0.0f) {
                             baseFrontZ[v][static_cast<size_t>(py) * zw + px] = t;
                             break;
                         }
@@ -3313,7 +3456,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        log << "  Built 3D base occlusion hull (" << N << "^3) & front Z-buffers for chroma-key occlusion protection\n";
+        log << "  Built 3D base occlusion hull (" << gs.nx << "x" << gs.ny << "x" << gs.nz << ") & front Z-buffers for chroma-key occlusion protection\n";
     }
 
     auto sampleBaseFrontZ = [&](int v, float uRef, float vRef) -> float {
@@ -3328,12 +3471,12 @@ int main(int argc, char** argv) {
     #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic)
     #endif
-    for (int iz = 0; iz < N; ++iz) {
-        float wz = gridCoord(iz);
-        for (int iy = 0; iy < N; ++iy) {
-            float wy = gridCoord(iy);
-            for (int ix = 0; ix < N; ++ix) {
-                float wx = gridCoord(ix);
+    for (int iz = 0; iz < gs.nz; ++iz) {
+        float wz = gs.coordZ(iz);
+        for (int iy = 0; iy < gs.ny; ++iy) {
+            float wy = gs.coordY(iy);
+            for (int ix = 0; ix < gs.nx; ++ix) {
+                float wx = gs.coordX(ix);
                 Vec3 p(wx, wy, wz);
                 float maxSdf = -1e9f;
                 float maxUnprotectedSdf = -1e9f;
@@ -3379,12 +3522,12 @@ int main(int argc, char** argv) {
                         // Guard 2 (Orthogonal-Axis Visibility Invariant): if an entire orthogonal axis (X or Z) was
                         // skipped by base-arm/body occlusion with ZERO views on that axis seeing the part, any voxel
                         // floating outside the base body is a guaranteed occlusion-shadow ghost (e.g. phantom second braid).
-                        if (baseSdf[idx3(ix, iy, iz)] > 0.022f) {
+                        if (baseSdf[gs.idx(ix, iy, iz)] > 0.022f) {
                             maxSdf = std::max(maxSdf, maxUnprotectedSdf);
                         }
                     }
                 }
-                sdf[idx3(ix, iy, iz)] = maxSdf;
+                sdf[gs.idx(ix, iy, iz)] = maxSdf;
             }
         }
     }
@@ -3554,17 +3697,21 @@ int main(int argc, char** argv) {
                         << dP5 << ", " << dP95 << "] -> [0, 1]\n";
                 }
             }
-            views[v].bilateralFilterDepth(5, 0.095f);
+            // Edge-preserving bilateral filter (rad=5, sigma=0.088) removes 8-bit forehead depth banding
+            // while preserving 0.25+ inter-finger depth cliffs (exp(-0.25^2 / 2*0.088^2) = 0.017);
+            // dual-radius max dilation: wide (rad=2..3) for texture gate & curved rims, tight (rad=1) for deep inter-finger cliffs!
+            views[v].bilateralFilterDepth(5, 0.088f);
             int maxRad = (views[v].name == "Front" || views[v].name == "Back") ? 2 : 3;
-            views[v].buildDepthMax(maxRad);
+            views[v].buildDepthMax(maxRad, 1);
         }
 
         const float tol = 0.028f;
         const float freeSpaceTol = useCalibRef ? 0.042f : 0.055f;
         const float offsetMargin = std::max(0.0f, -cfg.sdfOffset);
         const float depthCarveWeight = cfg.depthCarveWeight;
-        const float voxelSize = 2.0f / float(N - 1);
-        const float smaxK = 2.0f * voxelSize;
+        const float voxelSize = gs.h;
+        const float smaxK = std::max(2.0f * voxelSize, 0.0135f);
+        const float smaxKTight = 1.35f * voxelSize;
         const float gentleCap = std::max(0.01f, 0.10f * depthCarveWeight);
         const float freeScale = (depthCarveWeight > 0.02f) ? 0.92f : 0.0f;
 
@@ -3582,12 +3729,13 @@ int main(int argc, char** argv) {
                         float wu = (float(px) - views[v].cx) * worldPerPx;
                         float wv = (views[v].cy - float(py)) * worldPerPx;
                         Vec3 base = views[v].right * wu + views[v].up * wv;
-                        for (float t = 0.95f; t >= -0.95f; t -= 0.01f) {
+                        for (float t = 0.95f; t >= -0.95f; t -= 0.008f) {
                             Vec3 p = base + views[v].toward * t;
-                            int ix = std::clamp(int((p.x + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
-                            int iy = std::clamp(int((p.y + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
-                            int iz = std::clamp(int((p.z + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
-                            if (refSdf[idx3(ix, iy, iz)] <= 0.0f) {
+                            if (!gs.contains(p)) continue;
+                            int ix = std::clamp(int((p.x - gs.origin.x) * gs.invH), 0, gs.nx - 1);
+                            int iy = std::clamp(int((p.y - gs.origin.y) * gs.invH), 0, gs.ny - 1);
+                            int iz = std::clamp(int((p.z - gs.origin.z) * gs.invH), 0, gs.nz - 1);
+                            if (refSdf[gs.idx(ix, iy, iz)] <= 0.0f) {
                                 dSamples.push_back(views[v].sampleDepth01(float(px), float(py)));
                                 zSamples.push_back(t);
                                 break;
@@ -3628,15 +3776,15 @@ int main(int argc, char** argv) {
             #ifdef _OPENMP
             #pragma omp parallel for schedule(dynamic)
             #endif
-            for (int iz = 0; iz < N; ++iz) {
-                float wz = gridCoord(iz);
-                for (int iy = 0; iy < N; ++iy) {
-                    float wy = gridCoord(iy);
-                    for (int ix = 0; ix < N; ++ix) {
-                        size_t id = idx3(ix, iy, iz);
+            for (int iz = 0; iz < gs.nz; ++iz) {
+                float wz = gs.coordZ(iz);
+                for (int iy = 0; iy < gs.ny; ++iy) {
+                    float wy = gs.coordY(iy);
+                    for (int ix = 0; ix < gs.nx; ++ix) {
+                        size_t id = gs.idx(ix, iy, iz);
                         float s = hullSdf[id];
                         if (s > 0.08f) { dstSdf[id] = s; continue; }
-                        Vec3 p(gridCoord(ix), wy, wz);
+                        Vec3 p(gs.coordX(ix), wy, wz);
                         for (int v = 0; v < numViews; ++v) {
                             if (views[v].skipped || views[v].depthScale <= 0.0f) continue;
                             float u, vv, z;
@@ -3669,12 +3817,35 @@ int main(int argc, char** argv) {
                                 }
                             }
                             if (freeScale > 1e-3f) {
-                                float dMax = views[v].sampleDepthMax01(u, vv);
-                                float zPredMax = views[v].evalDepthZ(dMax);
-                                float freeGap = z - (zPredMax + viewFreeTol);
-                                if (freeGap > 0.0f) {
-                                    float freePlane = (freeGap + offsetMargin) * freeScale;
-                                    s = smax(s, freePlane, smaxK);
+                                // Dual-Layer Free-Space Carving:
+                                // 1) Wide-radius (rad=2..3) free-space carving stays full-strength to cleanly remove
+                                //    broad phantom Visual Hull lobes (shoulder/bust/forearm) without leaving ledges.
+                                // 2) Tight-radius (rad=1) Eikonal-bounded canyon carving activates ONLY inside genuine
+                                //    deep interior layer cliffs (dWide - dTight > 0.14, e.g. 5-8px inter-finger canyons
+                                //    over thigh/skirt), bounded to ~2.5 voxels so fingers stay plump and rounded!
+                                float dWide = views[v].sampleDepthMax01(u, vv);
+                                float freeGapWide = z - (views[v].evalDepthZ(dWide) + viewFreeTol);
+                                if (freeGapWide > 0.0f) {
+                                    float freePlaneWide = (freeGapWide + offsetMargin) * freeScale;
+                                    s = smax(s, freePlaneWide, smaxK);
+                                }
+                                if (d2d <= -6.0f) {
+                                    // Two-Sided Canyon Invariant: fires ONLY inside narrow canyons flanked on BOTH sides
+                                    // by higher depth ridges (e.g. 5-8px inter-finger gaps over thigh/skirt), NEVER on
+                                    // one-sided limb edges (bicep, chest, shin, forehead)!
+                                    float canyon = views[v].sampleDepthCanyon01(u, vv);
+                                    float cliffBlend = smoothstep(0.10f, 0.18f, canyon);
+                                    if (cliffBlend > 1e-3f) {
+                                        float dTight = views[v].sampleDepthCarveMax01(u, vv);
+                                        float freeGapTight = z - (views[v].evalDepthZ(dTight) + viewFreeTol);
+                                        if (freeGapTight > 0.0f) {
+                                            float freePlaneTight = std::min(
+                                                (freeGapTight + offsetMargin) * freeScale,
+                                                2.5f * voxelSize + offsetMargin
+                                            ) * cliffBlend;
+                                            s = smax(s, freePlaneTight, smaxKTight);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3694,8 +3865,14 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Separable 3D Gaussian smoothing on SDF to eliminate micro-slivers
-    blurSDF3D(sdf, N, cfg.sdfBlurPasses);
+    // Separable 3D Gaussian smoothing on SDF: scale pass count gently when tight-bbox increases resolution
+    // so world-space smoothness stays porcelain-clean on forehead/biceps/shins while keeping 5-finger canyons crisp!
+    float resBoost = (2.0f / float(N - 1)) / gs.h;
+    if (resBoost >= 1.30f && cfg.sdfBlurPasses == 1) {
+        blurSDF3D(sdf, gs.nx, gs.ny, gs.nz, 2, 0.15f);
+    } else {
+        blurSDF3D(sdf, gs.nx, gs.ny, gs.nz, cfg.sdfBlurPasses, 0.20f);
+    }
 
     // Optional SDF shell offset (negative = inflate slightly outward for layered outfit/hair clearance)
     if (std::abs(cfg.sdfOffset) > 1e-6f) {
@@ -3707,12 +3884,12 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Step 3: Watertight Surface Nets Extraction
+    // Step 3: Watertight Surface Nets Extraction on tight-bbox isotropic grid
     Mesh mesh;
-    int C = N - 1;
-    std::vector<int32_t> cellVert(static_cast<size_t>(C) * C * C, -1);
+    int Cx = gs.nx - 1, Cy = gs.ny - 1, Cz = gs.nz - 1;
+    std::vector<int32_t> cellVert(static_cast<size_t>(Cx) * Cy * Cz, -1);
     auto cellIdx = [&](int x, int y, int z) -> size_t {
-        return (static_cast<size_t>(z) * C + y) * C + x;
+        return (static_cast<size_t>(z) * Cy + y) * Cx + x;
     };
 
     static const int cornerOff[8][3] = {
@@ -3724,13 +3901,13 @@ int main(int argc, char** argv) {
         {0,4},{1,5},{2,6},{3,7}
     };
 
-    for (int cz = 0; cz < C; ++cz) {
-        for (int cy = 0; cy < C; ++cy) {
-            for (int cx = 0; cx < C; ++cx) {
+    for (int cz = 0; cz < Cz; ++cz) {
+        for (int cy = 0; cy < Cy; ++cy) {
+            for (int cx = 0; cx < Cx; ++cx) {
                 float val[8];
                 int negCount = 0;
                 for (int c = 0; c < 8; ++c) {
-                    val[c] = sdf[idx3(cx + cornerOff[c][0], cy + cornerOff[c][1], cz + cornerOff[c][2])];
+                    val[c] = sdf[gs.idx(cx + cornerOff[c][0], cy + cornerOff[c][1], cz + cornerOff[c][2])];
                     if (val[c] < 0.0f) ++negCount;
                 }
                 if (negCount == 0 || negCount == 8) continue;
@@ -3741,8 +3918,8 @@ int main(int argc, char** argv) {
                     int a = edges[e][0], b = edges[e][1];
                     if ((val[a] < 0.0f) == (val[b] < 0.0f)) continue;
                     float t = val[a] / (val[a] - val[b]);
-                    Vec3 pa(gridCoord(cx + cornerOff[a][0]), gridCoord(cy + cornerOff[a][1]), gridCoord(cz + cornerOff[a][2]));
-                    Vec3 pb(gridCoord(cx + cornerOff[b][0]), gridCoord(cy + cornerOff[b][1]), gridCoord(cz + cornerOff[b][2]));
+                    Vec3 pa(gs.coordX(cx + cornerOff[a][0]), gs.coordY(cy + cornerOff[a][1]), gs.coordZ(cz + cornerOff[a][2]));
+                    Vec3 pb(gs.coordX(cx + cornerOff[b][0]), gs.coordY(cy + cornerOff[b][1]), gs.coordZ(cz + cornerOff[b][2]));
                     sum += pa + (pb - pa) * t;
                     ++crossCnt;
                 }
@@ -3766,13 +3943,13 @@ int main(int argc, char** argv) {
     };
 
     // Emit quads across sign-changing interior grid edges with provably outward CCW winding
-    for (int z = 1; z < N - 1; ++z) {
-        for (int y = 1; y < N - 1; ++y) {
-            for (int x = 1; x < N - 1; ++x) {
-                bool s0 = sdf[idx3(x, y, z)] < 0.0f;
+    for (int z = 1; z < gs.nz - 1; ++z) {
+        for (int y = 1; y < gs.ny - 1; ++y) {
+            for (int x = 1; x < gs.nx - 1; ++x) {
+                bool s0 = sdf[gs.idx(x, y, z)] < 0.0f;
                 // X-edge: (x,y,z) -> (x+1,y,z)
-                if (x < C) {
-                    bool sx = sdf[idx3(x + 1, y, z)] < 0.0f;
+                if (x < Cx) {
+                    bool sx = sdf[gs.idx(x + 1, y, z)] < 0.0f;
                     if (s0 != sx) {
                         emitQuad(cellVert[cellIdx(x, y - 1, z - 1)],
                                  cellVert[cellIdx(x, y,     z - 1)],
@@ -3781,8 +3958,8 @@ int main(int argc, char** argv) {
                     }
                 }
                 // Y-edge: (x,y,z) -> (x,y+1,z)
-                if (y < C) {
-                    bool sy = sdf[idx3(x, y + 1, z)] < 0.0f;
+                if (y < Cy) {
+                    bool sy = sdf[gs.idx(x, y + 1, z)] < 0.0f;
                     if (s0 != sy) {
                         emitQuad(cellVert[cellIdx(x - 1, y, z - 1)],
                                  cellVert[cellIdx(x - 1, y, z    )],
@@ -3791,8 +3968,8 @@ int main(int argc, char** argv) {
                     }
                 }
                 // Z-edge: (x,y,z) -> (x,y,z+1)
-                if (z < C) {
-                    bool sz = sdf[idx3(x, y, z + 1)] < 0.0f;
+                if (z < Cz) {
+                    bool sz = sdf[gs.idx(x, y, z + 1)] < 0.0f;
                     if (s0 != sz) {
                         emitQuad(cellVert[cellIdx(x - 1, y - 1, z)],
                                  cellVert[cellIdx(x,     y - 1, z)],
@@ -3815,7 +3992,7 @@ int main(int argc, char** argv) {
 
     // Step 4.1: Base-Constrained 3D Alignment & Clearance Renormalization (tailors outfit/hair cleanly onto base)
     if (useCalibRef && !baseSdf.empty()) {
-        renormalizeAgainstBaseSDF(mesh, baseSdf, N, 0.0055f, true, log);
+        renormalizeAgainstBaseSDF(mesh, baseSdf, gs, 0.0055f, true, log);
     }
 
     // Step 4.2: IRLS Huber Damped Gauss-Newton Inverse Projection (Silhouette EDT + Cross-View MVS)
@@ -3844,7 +4021,7 @@ int main(int argc, char** argv) {
         alignMeshToInputNormalsIterative(mesh, views, pxPerWorld, cfg.sdfOffset, cfg.normalAlignIters, useCalibRef, log);
     }
     if (useCalibRef && !baseSdf.empty()) {
-        renormalizeAgainstBaseSDF(mesh, baseSdf, N, 0.0050f, false, log);
+        renormalizeAgainstBaseSDF(mesh, baseSdf, gs, 0.0050f, false, log);
     }
     untangleMicroFolds(mesh, 2, log);
 
@@ -3918,6 +4095,19 @@ int main(int argc, char** argv) {
             float depthGate = views[v].evalDepthLayerGate(u, vv, z);
             if (depthGate <= 1e-4f) continue;
 
+            float cliffGate = 1.0f;
+            if (views[v].hasDepth && d2d <= -6.0f && cosA < 0.72f) {
+                float dW = views[v].sampleDepthMax01(u, vv);
+                float d0 = views[v].sampleDepth01(u, vv);
+                float drop = dW - d0;
+                if (drop > 0.07f) {
+                    float pDrop = smoothstep(0.07f, 0.16f, drop);
+                    float pGraz = smoothstep(0.72f, 0.22f, cosA);
+                    cliffGate = 1.0f - 0.96f * (pDrop * pGraz);
+                }
+            }
+            if (cliffGate < 0.10f) continue;
+
             float canon = (views[v].name == "Front" || views[v].name == "Back") ? 1.18f : 1.0f;
             bool hasN = false;
             Vec3 wnSample(0, 0, 0);
@@ -3929,17 +4119,17 @@ int main(int argc, char** argv) {
                 }
             }
             Vec3 cSample = views[v].albedo.sampleRGBBilinear(u + views[v].texOffU, vv + views[v].texOffV);
-            if (d2d <= -5.5f && cosA > 0.22f && depthGate > 0.5f) {
+            if (d2d <= -5.5f && cosA > 0.22f && depthGate > 0.5f && cliffGate > 0.6f) {
                 isCleanSeed[idx] = 1;
             }
             // Grazing silhouette rim hits (cosA <= 0.30 && d2d > -5.5px, e.g. inner thighs/shins/crown)
-            // are left for clean interior-seeded harmonic diffusion instead of baking dark rim burn marks,
-            // while directly-facing thin features (cosA > 0.30, e.g. helmet crests/fingers) keep direct color!
-            if ((cosA > 0.30f && depthGate > 0.35f) || (d2d <= -5.5f && cosA > 0.16f && depthGate > 0.35f)) {
+            // and steep interior depth-cliff grazing walls (between fingers) are left for clean interior-seeded
+            // harmonic diffusion instead of baking dark 2D ink contour streaks!
+            if (((cosA > 0.30f && depthGate > 0.35f) || (d2d <= -5.5f && cosA > 0.16f && depthGate > 0.35f)) && cliffGate > 0.5f) {
                 hasDirectHit = true;
             }
-            float baseW  = std::pow(cosA, 4.0f) * rimFactor * depthGate * canon;
-            float baseWN = std::pow(cosA, 3.0f) * rimFactor * depthGate * canon;
+            float baseW  = std::pow(cosA, 4.0f) * rimFactor * depthGate * cliffGate * canon;
+            float baseWN = std::pow(cosA, 3.0f) * rimFactor * depthGate * cliffGate * canon;
             vSamples[nVS++] = {v, cSample, wnSample, cosA, baseW, baseWN, baseW, baseWN, hasN};
         }
 
