@@ -311,28 +311,32 @@ struct OrthoView {
         // never sample transparent black (0,0,0) seams.
         {
             const int maxBleed = 24;
+            // Scale rim inset with tile resolution (3px at 1K -> 5.2px at 4K) so dark 2D anime ink outlines
+            // and warm rim AO halos along chin, inner legs, fingers, and shoulders are cleanly replaced by interior color.
+            const float rimInset = std::clamp(float(std::max(w, h)) / 380.0f, 3.0f, 4.4f);
+            const int nearRad = static_cast<int>(std::ceil(rimInset)) + 1;
             std::vector<int16_t> dist(static_cast<size_t>(w) * h, -1);
             std::vector<int> q;
             q.reserve(static_cast<size_t>(w) * h / 4);
             for (int y = 0; y < h; ++y) {
                 for (int x = 0; x < w; ++x) {
                     size_t idx = static_cast<size_t>(y) * w + x;
-                    if (mask[idx] && sdfPx[idx] <= -3.5f) {
+                    if (mask[idx] && sdfPx[idx] <= -rimInset) {
                         dist[idx] = 0;
                         q.push_back(static_cast<int>(idx));
                     }
                 }
             }
-            // Keep thin foreground features (e.g. sword tips, hair strands) as seeds if no interior pixel is nearby
+            // Keep thin foreground features (e.g. sword tips, hair strands, fingertips) as seeds if no interior pixel is nearby
             for (int y = 0; y < h; ++y) {
                 for (int x = 0; x < w; ++x) {
                     size_t idx = static_cast<size_t>(y) * w + x;
                     if (!mask[idx] || dist[idx] == 0) continue;
                     bool nearInterior = false;
-                    for (int dy = -4; dy <= 4 && !nearInterior; ++dy) {
+                    for (int dy = -nearRad; dy <= nearRad && !nearInterior; ++dy) {
                         int ny = y + dy;
                         if (ny < 0 || ny >= h) continue;
-                        for (int dx = -4; dx <= 4; ++dx) {
+                        for (int dx = -nearRad; dx <= nearRad; ++dx) {
                             int nx = x + dx;
                             if (nx < 0 || nx >= w) continue;
                             if (dist[static_cast<size_t>(ny) * w + nx] == 0) {
@@ -548,22 +552,27 @@ struct OrthoView {
     }
 
     // Scale-invariant, saturation-aware two-sided depth-layer visibility gate in [0, 1].
-    // Uses the nonlinear PAVA depth LUT to reject genuine multi-layer occlusion bleed
-    // (e.g. torso over arm, hip behind hand, gauntlet over waist potion) while exempting
-    // thin forward protrusions clamped near the P95 depth ceiling (d01 -> 1.0, e.g. helmet crests).
+    // Uses dilated-max depth on the back-side check so dark 2D outlines of occluding foreground limbs
+    // (e.g. five-finger outlines over the hip or forearm over waist) never bleed onto the surface behind,
+    // while exempting thin forward protrusions clamped near the P95 depth ceiling (d01 -> 1.0).
     float evalDepthLayerGate(float u, float v, float z) const {
         if (depthScale <= 0.0f) return 1.0f;
         float d01 = sampleDepth01(u, v);
         float zPred = evalDepthZ(d01);
+        float zPredBack = evalDepthZ(sampleDepthMax01(u, v));
         float tol = hasDepthLUT
             ? std::clamp(0.18f * depthScale, 0.058f, 0.22f)
             : std::max(0.095f, 0.30f * depthScale);
         float effGap = 0.0f;
-        if (z >= zPred) {
+        // Only apply dilated-max back-side rejection across genuine *interior* occlusion cliffs
+        // (e.g. fingers over hip, forearm over waist where d2d <= -7px), never at an object's own outer silhouette rim!
+        float backRef = (sampleSDFPx(u, v) <= -7.0f && zPredBack - zPred > 0.065f) ? zPredBack : zPred;
+        if (z < backRef) {
+            effGap = backRef - z;
+        }
+        if (z > zPred) {
             float clampEx = 1.0f - smoothstep(0.82f, 0.93f, d01);
-            effGap = (z - zPred) * clampEx;
-        } else {
-            effGap = zPred - z;
+            effGap = std::max(effGap, (z - zPred) * clampEx);
         }
         if (effGap >= tol) return 0.0f;
         return smoothstep(tol, tol * 0.42f, effGap);
@@ -1178,19 +1187,23 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
             << " (meanErr=" << lastMeanSilPx << "px), mvsPairs=" << lastMvsCount << "\n";
     }
 
-    // Step 4.5: Watertight Conformal Red-Green Adaptive Subdivision on High-Gradient Regions (Eyes, Face, Gloves, Laces)
+    // Step 4.5: Watertight Conformal Red-Green Adaptive Subdivision on High-Gradient Detail (Eyes, Face, Hands, Gloves)
     static void adaptiveSubdivideHighGradient(
         Mesh& m,
         std::vector<OrthoView>& views,
         float pxPerWorld,
         int passes,
+        bool leanUvMode,
         std::ostream& log
     ) {
         if (passes <= 0 || m.pos.empty() || pxPerWorld <= 1.0f) return;
         const size_t baseVerts = m.pos.size();
-        const size_t maxVertBudget = std::min<size_t>(180000, static_cast<size_t>(baseVerts * 2.6));
+        const size_t maxVertBudget = leanUvMode
+            ? std::min<size_t>(160000, static_cast<size_t>(baseVerts * 1.40))
+            : std::min<size_t>(180000, static_cast<size_t>(baseVerts * 2.6));
+        const float triggerThresh = leanUvMode ? 0.22f : 0.15f;
         const int numViews = static_cast<int>(views.size());
-        const float minEdgeWorld = 1.15f / pxPerWorld; // stop splitting once edge ~1.15 image pixels
+        const float minEdgeWorld = (leanUvMode ? 1.50f : 1.15f) / pxPerWorld;
         const float zEps = 0.045f;
 
         for (int pass = 0; pass < passes; ++pass) {
@@ -1269,13 +1282,19 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
                     float endDiff = length(ca - cb);
                     float midDev  = length(cm - (ca + cb) * 0.5f);
                     float gradMag = std::sqrt(dot(gx, gx) + dot(gy, gy)) * 0.5f;
-                    float sc = (endDiff + 1.25f * midDev + 0.90f * gradMag) * cosA;
+                    float nrmGrad = 0.0f;
+                    if (vw.hasNormal) {
+                        Vec3 na = vw.sampleWorldNormal(ua, va);
+                        Vec3 nb = vw.sampleWorldNormal(ub, vb);
+                        nrmGrad = std::max(0.0f, 1.0f - dot(na, nb)) * 1.35f;
+                    }
+                    float sc = (endDiff + 1.25f * midDev + 0.90f * gradMag + nrmGrad) * cosA;
                     if (sc > bestColorScore) bestColorScore = sc;
                 }
 
-                // Trigger on strong texture/eye/buckle contrast OR sharp geometric curvature
-                float totalScore = bestColorScore + 0.65f * curv;
-                if (totalScore > 0.15f) {
+                // Trigger on strong texture/eye/finger-crease/normal contrast OR sharp geometric curvature
+                float totalScore = bestColorScore + 0.70f * curv;
+                if (totalScore > triggerThresh) {
                     edgeScore[static_cast<size_t>(e)] = totalScore;
                 }
             }
@@ -1537,7 +1556,19 @@ static void alignMeshToInputNormalsIterative(
             Vec3 nAcc(0, 0, 0);
             float wSum = 0.0f;
 
-            for (int v = 0; v < numViews; ++v) {
+            struct AlignHit {
+                int v;
+                float cosA;
+                float rimW;
+                float depthGate;
+                float canon;
+                Vec3 wn;
+                bool hasN;
+            };
+            AlignHit hits[6];
+            int nHits = 0;
+
+            for (int v = 0; v < numViews && nHits < 6; ++v) {
                 if (views[v].skipped || !views[v].hasNormal) continue;
                 float cosA = dot(ng, views[v].toward);
                 if (cosA <= 0.08f) continue;
@@ -1556,24 +1587,32 @@ static void alignMeshToInputNormalsIterative(
                 float rimW = smoothstep(0.0f, -4.0f, d2d);
                 float canon = (views[v].name == "Front" || views[v].name == "Back") ? 1.18f : 1.0f;
                 Vec3 wn = views[v].sampleWorldNormal(u, vv);
-                if (dot(wn, ng) > 0.15f) {
-                    float cosSelf = std::max(0.0f, dot(wn, views[v].toward));
-                    float maxOther = cosSelf;
-                    for (int k = 0; k < numViews; ++k) {
-                        if (!views[k].skipped) maxOther = std::max(maxOther, dot(wn, views[k].toward));
-                    }
-                    float ownRatio = cosSelf / std::max(maxOther, 1e-4f);
-                    float misproj = std::max(0.0f, cosA - cosSelf);
-                    float ownGate = 1.0f;
-                    if (ownRatio < 0.96f && misproj > 0.10f) {
-                        float pOwn = smoothstep(0.96f, 0.86f, ownRatio);
-                        float pMis = smoothstep(0.10f, 0.24f, misproj);
-                        ownGate = 1.0f - 0.995f * (pOwn * pMis);
-                    }
-                    float w = std::pow(cosA, 2.5f) * (0.10f + 0.90f * rimW) * depthGate * canon * ownGate;
-                    nAcc += wn * w;
-                    wSum += w;
+                hits[nHits++] = {v, cosA, rimW, depthGate, canon, wn, dot(wn, ng) > 0.15f};
+            }
+
+            // Visible-Owner Normal Gate: only defer normal ownership to another view k that is
+            // ACTUALLY visible (unoccluded) at point p — prevents guillotining the sole visible view
+            // along curved self-occluded limbs (e.g. inner shins where side views are blocked by the other leg)!
+            for (int h = 0; h < nHits; ++h) {
+                if (!hits[h].hasN) continue;
+                const int v = hits[h].v;
+                const Vec3& wn = hits[h].wn;
+                float cosSelf = std::max(0.0f, dot(wn, views[v].toward));
+                float maxOther = cosSelf;
+                for (int k = 0; k < nHits; ++k) {
+                    maxOther = std::max(maxOther, dot(wn, views[hits[k].v].toward));
                 }
+                float ownRatio = cosSelf / std::max(maxOther, 1e-4f);
+                float misproj = std::max(0.0f, hits[h].cosA - cosSelf);
+                float ownGate = 1.0f;
+                if (ownRatio < 0.95f && misproj > 0.14f) {
+                    float pOwn = smoothstep(0.95f, 0.78f, ownRatio);
+                    float pMis = smoothstep(0.14f, 0.30f, misproj);
+                    ownGate = 1.0f - 0.99f * (pOwn * pMis);
+                }
+                float w = std::pow(hits[h].cosA, 2.5f) * (0.10f + 0.90f * hits[h].rimW) * hits[h].depthGate * hits[h].canon * ownGate;
+                nAcc += wn * w;
+                wSum += w;
             }
 
             if (wSum > 1e-5f) {
@@ -2026,11 +2065,11 @@ static BakedAtlas bakeUVAtlasAndTextures(
         Vec3 pc = (p0 + p1 + p2) * (1.0f / 3.0f);
 
         int bestV = -1;
-        float bestScore = 0.14f;
+        float bestScore = 0.10f;
         for (int v : activeList) {
             const OrthoView& vw = views[v];
             float cosF = dot(fn, vw.toward);
-            if (cosF <= 0.14f) continue;
+            if (cosF <= 0.10f) continue;
 
             int qw = vw.albedo.w, qh = vw.albedo.h;
             auto pointOk = [&](const Vec3& pt) -> bool {
@@ -2048,13 +2087,80 @@ static BakedAtlas bakeUVAtlasAndTextures(
             int vOk = int(pointOk(p0)) + int(pointOk(p1)) + int(pointOk(p2));
             if (vOk < 2) continue;
 
-            float bonus = (vw.name == "Front" || vw.name == "Back") ? 0.02f : 0.0f;
+            float bonus = (vw.name == "Front" || vw.name == "Back") ? 0.03f : 0.0f;
             if (cosF + bonus > bestScore) {
                 bestScore = cosF + bonus;
                 bestV = v;
             }
         }
         triChart[t] = bestV;
+    }
+
+    // 1.5) 3 passes of triangle-edge-adjacency majority-vote smoothing to erase 1-triangle sawtooth
+    // chart zippers along bracer/glove ridges, knuckles, inner legs, and cheek seams!
+    {
+        std::unordered_map<uint64_t, uint32_t> edgeOwner;
+        edgeOwner.reserve(nTris * 3);
+        std::vector<int32_t> triNbr(nTris * 3, -1);
+        auto eKey = [](uint32_t a, uint32_t b) -> uint64_t {
+            uint32_t lo = std::min(a, b), hi = std::max(a, b);
+            return (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi);
+        };
+        for (size_t t = 0; t < nTris; ++t) {
+            uint32_t v[3] = {mesh.idx[t * 3 + 0], mesh.idx[t * 3 + 1], mesh.idx[t * 3 + 2]};
+            for (int e = 0; e < 3; ++e) {
+                uint64_t k = eKey(v[e], v[(e + 1) % 3]);
+                auto it = edgeOwner.find(k);
+                if (it == edgeOwner.end()) {
+                    edgeOwner.emplace(k, static_cast<uint32_t>(t * 3 + e));
+                } else {
+                    uint32_t other = it->second;
+                    size_t ot = other / 3;
+                    int oe = static_cast<int>(other % 3);
+                    triNbr[t * 3 + e] = static_cast<int32_t>(ot);
+                    triNbr[ot * 3 + oe] = static_cast<int32_t>(t);
+                }
+            }
+        }
+        std::vector<int> nextChart = triChart;
+        for (int pass = 0; pass < 3; ++pass) {
+            #ifdef _OPENMP
+            #pragma omp parallel for schedule(static)
+            #endif
+            for (int64_t t = 0; t < static_cast<int64_t>(nTris); ++t) {
+                int c0 = (triNbr[t * 3 + 0] >= 0) ? triChart[triNbr[t * 3 + 0]] : -2;
+                int c1 = (triNbr[t * 3 + 1] >= 0) ? triChart[triNbr[t * 3 + 1]] : -2;
+                int c2 = (triNbr[t * 3 + 2] >= 0) ? triChart[triNbr[t * 3 + 2]] : -2;
+                int maj = -2;
+                if (c0 >= -1 && (c0 == c1 || c0 == c2)) maj = c0;
+                else if (c1 >= -1 && c1 == c2) maj = c1;
+                if (maj == -2 || maj == triChart[t]) { nextChart[t] = triChart[t]; continue; }
+                if (maj < 0) {
+                    // Only demote to unmapped strip if all 3 neighbors are unmapped
+                    nextChart[t] = (c0 == -1 && c1 == -1 && c2 == -1) ? -1 : triChart[t];
+                    continue;
+                }
+                // Verify triangle centroid & normal are reasonably visible in majority chart maj
+                const OrthoView& vw = views[maj];
+                const Vec3& p0 = mesh.pos[mesh.idx[t * 3 + 0]];
+                const Vec3& p1 = mesh.pos[mesh.idx[t * 3 + 1]];
+                const Vec3& p2 = mesh.pos[mesh.idx[t * 3 + 2]];
+                Vec3 fn = normalize(cross(p1 - p0, p2 - p0));
+                if (dot(fn, vw.toward) <= 0.07f) { nextChart[t] = triChart[t]; continue; }
+                Vec3 pc = (p0 + p1 + p2) * (1.0f / 3.0f);
+                float u, vv, z;
+                vw.project(pc, pxPerWorld, u, vv, z);
+                int qw = vw.albedo.w, qh = vw.albedo.h;
+                if (u < 1.0f || u >= float(qw - 2) || vv < 1.0f || vv >= float(qh - 2)) { nextChart[t] = triChart[t]; continue; }
+                int ix = std::clamp(int(std::round(u)), 0, qw - 1);
+                int iy = std::clamp(int(std::round(vv)), 0, qh - 1);
+                if (z < vw.meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps * 1.35f) { nextChart[t] = triChart[t]; continue; }
+                if (vw.sampleSDFPx(u, vv) > 2.5f) { nextChart[t] = triChart[t]; continue; }
+                if (vw.evalDepthLayerGate(u, vv, z) <= 0.05f) { nextChart[t] = triChart[t]; continue; }
+                nextChart[t] = maj;
+            }
+            triChart.swap(nextChart);
+        }
     }
 
     // 2) Compute tight per-view UV bounding boxes for assigned triangles
@@ -2270,8 +2376,12 @@ static BakedAtlas bakeUVAtlasAndTextures(
 
                 if (triChart[t] >= 0) {
                     struct TexSample {
+                        int v;
                         Vec3 col;
                         Vec3 wn;
+                        float cosA;
+                        float baseW;
+                        float baseWN;
                         float wC;
                         float wN;
                         bool hasN;
@@ -2302,37 +2412,43 @@ static BakedAtlas bakeUVAtlasAndTextures(
                         if (depthGate <= 1e-4f) continue;
 
                         float canon = (vw.name == "Front" || vw.name == "Back") ? 1.18f : 1.0f;
-                        float ownGate = 1.0f;
                         bool hasN = false;
                         Vec3 wnSample(0, 0, 0);
-                        float wNSample = 0.0f;
                         if (useNormal && vw.hasNormal) {
                             Vec3 wn = vw.sampleWorldNormal(pu + vw.texOffU, pv + vw.texOffV);
-                            float cosMatch = dot(wn, ng);
-                            if (cosMatch > 0.0f) {
-                                float cosSelf = std::max(0.0f, dot(wn, vw.toward));
-                                float maxOther = cosSelf;
-                                for (int k : activeList) {
-                                    maxOther = std::max(maxOther, dot(wn, views[k].toward));
-                                }
-                                float ownRatio = cosSelf / std::max(maxOther, 1e-4f);
-                                // Anti-doubling gate: suppress misprojected pixels whose own input normal belongs
-                                // to a perpendicular view while the 3D triangle strongly faces view v (e.g. profile eye on temple)
-                                float misproj = std::max(0.0f, cosA - cosSelf);
-                                if (ownRatio < 0.96f && misproj > 0.10f) {
-                                    float pOwn = smoothstep(0.96f, 0.86f, ownRatio);
-                                    float pMis = smoothstep(0.10f, 0.24f, misproj);
-                                    ownGate = 1.0f - 0.995f * (pOwn * pMis);
-                                }
+                            if (dot(wn, ng) > 0.0f) {
                                 hasN = true;
                                 wnSample = wn;
-                                wNSample = std::pow(cosA, 2.5f) * rimFactor * depthGate * canon * ownGate;
                             }
                         }
-                        float wC = std::pow(cosA, 3.0f) * rimFactor * depthGate * canon * ownGate;
                         Vec3 cSample = vw.albedo.sampleRGBBilinear(pu + vw.texOffU, pv + vw.texOffV);
-                        if (wC > bestW) { bestW = wC; bestS = nSamples; }
-                        samples[nSamples++] = {cSample, wnSample, wC, wNSample, hasN};
+                        float baseW  = std::pow(cosA, 3.0f) * rimFactor * depthGate * canon;
+                        float baseWN = std::pow(cosA, 2.5f) * rimFactor * depthGate * canon;
+                        samples[nSamples++] = {v, cSample, wnSample, cosA, baseW, baseWN, baseW, baseWN, hasN};
+                    }
+
+                    // Visible-Owner Normal Gate: only suppress misprojected view samples when the
+                    // perpendicular owner view is ALSO visible (unoccluded) at this 3D surface point!
+                    for (int k = 0; k < nSamples; ++k) {
+                        float ownGate = 1.0f;
+                        if (samples[k].hasN && nSamples > 1) {
+                            const Vec3& wn = samples[k].wn;
+                            float cosSelf = std::max(0.0f, dot(wn, views[samples[k].v].toward));
+                            float maxOther = cosSelf;
+                            for (int j = 0; j < nSamples; ++j) {
+                                maxOther = std::max(maxOther, dot(wn, views[samples[j].v].toward));
+                            }
+                            float ownRatio = cosSelf / std::max(maxOther, 1e-4f);
+                            float misproj = std::max(0.0f, samples[k].cosA - cosSelf);
+                            if (ownRatio < 0.96f && misproj > 0.10f) {
+                                float pOwn = smoothstep(0.96f, 0.86f, ownRatio);
+                                float pMis = smoothstep(0.10f, 0.24f, misproj);
+                                ownGate = 1.0f - 0.995f * (pOwn * pMis);
+                            }
+                        }
+                        samples[k].wC = samples[k].baseW * ownGate;
+                        samples[k].wN = samples[k].baseWN * ownGate;
+                        if (samples[k].wC > bestW) { bestW = samples[k].wC; bestS = k; }
                     }
 
                     // Bilateral photometric-agreement fusion: smooth seamless blend where views agree,
@@ -3438,7 +3554,7 @@ int main(int argc, char** argv) {
                         << dP5 << ", " << dP95 << "] -> [0, 1]\n";
                 }
             }
-            views[v].bilateralFilterDepth(4, 0.075f);
+            views[v].bilateralFilterDepth(5, 0.095f);
             int maxRad = (views[v].name == "Front" || views[v].name == "Back") ? 2 : 3;
             views[v].buildDepthMax(maxRad);
         }
@@ -3707,16 +3823,17 @@ int main(int argc, char** argv) {
         refineMeshInverseLeastSquares(mesh, views, pxPerWorld, cfg.sdfOffset, cfg.refineIters, log, "Inverse LS coarse");
     }
 
-    // Resolve auto texture atlas size and adaptive subdivision count
-    // With baked UV textures + normal maps, Surface Nets + Gauss-Newton already provides game-ready LOD0 topology (~50k tris/part);
+    // Resolve auto texture atlas size and adaptive subdivision count:
+    // With baked 2K/3K UV textures + tangent-space normal maps, Surface Nets + Gauss-Newton + normal-tangent alignment
+    // yields lower normal error, fewer micro-folds, and cleaner UV charts with subdiv=0;
     // adaptive subdivision activates automatically in vertex-color mode (--tex-size 0) or when explicitly requested.
     const int resolvedTexSize = (cfg.texSize >= 0) ? cfg.texSize : ((qw >= 1100 || qh >= 1100) ? 3072 : 2048);
     const int resolvedSubdiv  = (cfg.adaptiveSubdiv >= 0) ? cfg.adaptiveSubdiv : ((resolvedTexSize > 0) ? 0 : 2);
 
-    // Step 4.5: Watertight Adaptive Red-Green Subdivision on High-Gradient Detail (Face/Eyes/Gloves/Laces)
+    // Step 4.5: Watertight Adaptive Red-Green Subdivision on High-Gradient Detail (Face/Eyes/Hands/Gloves)
     size_t preSubdivVerts = mesh.pos.size();
     if (resolvedSubdiv > 0) {
-        adaptiveSubdivideHighGradient(mesh, views, pxPerWorld, resolvedSubdiv, log);
+        adaptiveSubdivideHighGradient(mesh, views, pxPerWorld, resolvedSubdiv, resolvedTexSize > 0, log);
     }
 
     // Step 4.7: Fine-Level Inverse Projection Polish, Closed-Loop Normal-Tangent Alignment, Base Clearance Re-Lock & Micro-Fold Untangling
@@ -3761,8 +3878,12 @@ int main(int argc, char** argv) {
         float nrmW = 0.35f;
 
         struct VtxSample {
+            int v;
             Vec3 col;
             Vec3 wn;
+            float cosA;
+            float baseW;
+            float baseWN;
             float wC;
             float wN;
             bool hasN;
@@ -3771,6 +3892,7 @@ int main(int argc, char** argv) {
         int nVS = 0;
         int bestVS = 0;
         float bestVW = -1.0f;
+        bool hasDirectHit = false;
 
         for (int v = 0; v < numViews; ++v) {
             if (views[v].skipped || nVS >= 6) continue;
@@ -3797,38 +3919,51 @@ int main(int argc, char** argv) {
             if (depthGate <= 1e-4f) continue;
 
             float canon = (views[v].name == "Front" || views[v].name == "Back") ? 1.18f : 1.0f;
-            float ownGate = 1.0f;
             bool hasN = false;
             Vec3 wnSample(0, 0, 0);
-            float wNSample = 0.0f;
             if (useNormal && views[v].hasNormal) {
                 Vec3 wn = views[v].sampleWorldNormal(u + views[v].texOffU, vv + views[v].texOffV);
-                float cosMatch = dot(wn, ng);
-                if (cosMatch > 0.0f) {
-                    float cosSelf = std::max(0.0f, dot(wn, views[v].toward));
-                    float maxOther = cosSelf;
-                    for (int k = 0; k < numViews; ++k) {
-                        if (!views[k].skipped) maxOther = std::max(maxOther, dot(wn, views[k].toward));
-                    }
-                    float ownRatio = cosSelf / std::max(maxOther, 1e-4f);
-                    float misproj = std::max(0.0f, cosA - cosSelf);
-                    if (ownRatio < 0.96f && misproj > 0.10f) {
-                        float pOwn = smoothstep(0.96f, 0.86f, ownRatio);
-                        float pMis = smoothstep(0.10f, 0.24f, misproj);
-                        ownGate = 1.0f - 0.995f * (pOwn * pMis);
-                    }
+                if (dot(wn, ng) > 0.0f) {
                     hasN = true;
                     wnSample = wn;
-                    wNSample = std::pow(cosA, 3.0f) * rimFactor * depthGate * canon * ownGate;
                 }
             }
-            float wC = std::pow(cosA, 4.0f) * rimFactor * depthGate * canon * ownGate;
             Vec3 cSample = views[v].albedo.sampleRGBBilinear(u + views[v].texOffU, vv + views[v].texOffV);
-            if (d2d <= -5.0f && cosA > 0.22f && depthGate > 0.5f) {
+            if (d2d <= -5.5f && cosA > 0.22f && depthGate > 0.5f) {
                 isCleanSeed[idx] = 1;
             }
-            if (wC > bestVW) { bestVW = wC; bestVS = nVS; }
-            vSamples[nVS++] = {cSample, wnSample, wC, wNSample, hasN};
+            // Grazing silhouette rim hits (cosA <= 0.30 && d2d > -5.5px, e.g. inner thighs/shins/crown)
+            // are left for clean interior-seeded harmonic diffusion instead of baking dark rim burn marks,
+            // while directly-facing thin features (cosA > 0.30, e.g. helmet crests/fingers) keep direct color!
+            if ((cosA > 0.30f && depthGate > 0.35f) || (d2d <= -5.5f && cosA > 0.16f && depthGate > 0.35f)) {
+                hasDirectHit = true;
+            }
+            float baseW  = std::pow(cosA, 4.0f) * rimFactor * depthGate * canon;
+            float baseWN = std::pow(cosA, 3.0f) * rimFactor * depthGate * canon;
+            vSamples[nVS++] = {v, cSample, wnSample, cosA, baseW, baseWN, baseW, baseWN, hasN};
+        }
+
+        // Visible-Owner Normal Gate across actually visible views at vertex p
+        for (int k = 0; k < nVS; ++k) {
+            float ownGate = 1.0f;
+            if (vSamples[k].hasN && nVS > 1) {
+                const Vec3& wn = vSamples[k].wn;
+                float cosSelf = std::max(0.0f, dot(wn, views[vSamples[k].v].toward));
+                float maxOther = cosSelf;
+                for (int j = 0; j < nVS; ++j) {
+                    maxOther = std::max(maxOther, dot(wn, views[vSamples[j].v].toward));
+                }
+                float ownRatio = cosSelf / std::max(maxOther, 1e-4f);
+                float misproj = std::max(0.0f, vSamples[k].cosA - cosSelf);
+                if (ownRatio < 0.96f && misproj > 0.10f) {
+                    float pOwn = smoothstep(0.96f, 0.86f, ownRatio);
+                    float pMis = smoothstep(0.10f, 0.24f, misproj);
+                    ownGate = 1.0f - 0.995f * (pOwn * pMis);
+                }
+            }
+            vSamples[k].wC = vSamples[k].baseW * ownGate;
+            vSamples[k].wN = vSamples[k].baseWN * ownGate;
+            if (vSamples[k].wC > bestVW) { bestVW = vSamples[k].wC; bestVS = k; }
         }
 
         if (nVS > 0) {
@@ -3851,7 +3986,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (colW > 1e-6f) {
+        if (colW > 1e-6f && hasDirectHit) {
             mesh.col[idx] = colAcc * (1.0f / colW);
             hasValidCol[idx] = 1;
         }
@@ -3937,6 +4072,24 @@ int main(int argc, char** argv) {
                     colTmp[idx] = acc * (1.0f / float(nbrs.size()));
                 }
                 mesh.col.swap(colTmp);
+            }
+            // Also harmonically smooth normals on occluded inner walls (e.g. inner thighs/shins)
+            // to eliminate boxy voxel-row lighting stripes on unmapped strip triangles!
+            std::vector<Vec3> nrmTmp = mesh.nrm;
+            for (int it = 0; it < 6; ++it) {
+                #ifdef _OPENMP
+                #pragma omp parallel for schedule(static)
+                #endif
+                for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+                    size_t idx = static_cast<size_t>(i);
+                    if (hasValidCol[idx]) { nrmTmp[idx] = mesh.nrm[idx]; continue; }
+                    const auto& nbrs = adj[idx];
+                    if (nbrs.empty()) { nrmTmp[idx] = mesh.nrm[idx]; continue; }
+                    Vec3 acc = mesh.nrm[idx];
+                    for (uint32_t nb : nbrs) acc += mesh.nrm[nb];
+                    nrmTmp[idx] = normalize(acc);
+                }
+                mesh.nrm.swap(nrmTmp);
             }
             // Fallback only for completely isolated disconnected components with 0 visible vertices
             for (size_t i = 0; i < nv; ++i) {
