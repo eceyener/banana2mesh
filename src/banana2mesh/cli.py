@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional
 from banana2mesh import __version__
 from banana2mesh.auth import auth_status, delete_api_key, set_api_key
 from banana2mesh.character import run_character_generation
+from banana2mesh.mesh_toolkit.cli_mesh import register_mesh_subparser
 from banana2mesh.presets import DEFAULT_PRESET, PRESETS, get_preset, list_presets
 from banana2mesh.prompts import aspect_for_layout, build_prompt_bundle
 from banana2mesh.providers import DEFAULT_PROVIDER, PROVIDER_REGISTRY, get_provider
@@ -494,6 +495,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--json", action="store_true", help="Emit strictly valid single-object JSON to stdout.")
     p_rec.set_defaults(func=_cmd_reconstruct)
 
+    # mesh (agent-first 3D post-processing & visual diagnostics toolkit)
+    register_mesh_subparser(sub)
+
     # presets
     p_pre = sub.add_parser("presets", help="List available budget/quality presets.")
     p_pre.add_argument("--json", action="store_true", help="Emit strictly valid single-object JSON to stdout.")
@@ -533,9 +537,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+_NEG_VALUE_FLAGS = frozenset({
+    "--box", "--sphere", "--y-range", "--plane", "--delta", "--line",
+    "--point", "--ray", "--translate", "--rotate", "--scale", "--angles",
+    "--focus-point", "--slice-x", "--slice-y", "--slice-z", "--plane-offset",
+    "--amount", "--mu",
+})
+
+
+def _normalize_negative_flag_args(argv: List[str]) -> List[str]:
+    """Rewrite `--flag -0.5,0.5` as `--flag=-0.5,0.5` so argparse never misparses negative coordinates as flags."""
+    out: List[str] = []
+    i = 0
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok in _NEG_VALUE_FLAGS and i + 1 < n:
+            nxt = argv[i + 1]
+            if nxt.startswith("-") and len(nxt) >= 2 and (nxt[1].isdigit() or nxt[1] == "."):
+                out.append(f"{tok}={nxt}")
+                i += 2
+                continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(_normalize_negative_flag_args(raw_argv))
     want_json = bool(getattr(args, "json", False))
     try:
         return int(args.func(args))

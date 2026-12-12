@@ -4,9 +4,11 @@
 
 Banana2Mesh asks a 2D image model (like **Google Gemini Nano Banana 3**) for aligned orthographic views (**Albedo**, **Normal Map**, **Depth Map**) and turns them into a watertight, **UV-textured, tangent-space normal-mapped** 3D mesh on your CPU in ~2–3 seconds using a standalone C++20 engine (Surface Nets + IRLS Gauss-Newton silhouette/MVS refinement + harmonic occlusion inpainting + native glTF 2.0 PNG atlas baking).
 
-| Samurai Kabuto Helmet (`ultra-4k`, $0.34) | Medieval Knight Helmet (`standard`, $0.15) | Ornate Broadsword (`standard`, $0.15) | Copper-Ceramic Teapot (`standard`, $0.15) |
+| Samurai Katana (`ultra-4k`, $0.34) | Katana Dragon Tsuba Closeup (`3.8×` Top/Bottom) | Samurai Kabuto Helmet (`ultra-4k`, $0.34) | Ornate Broadsword (`standard`, $0.15) |
 | :---: | :---: | :---: | :---: |
-| ![Samurai Kabuto 4K](assets/samurai_kabuto_4k_preview.png) | ![Knight Helmet](assets/knight_helmet_preview.png) | ![Medieval Sword](assets/medieval_sword_preview.png) | ![Teapot](assets/teapot_6view_preview.png) |
+| ![Samurai Katana 4K](assets/samurai_katana_4k_preview.png) | ![Samurai Katana Dragon Tsuba](assets/samurai_katana_4k_tsuba.png) | ![Samurai Kabuto 4K](assets/samurai_kabuto_4k_preview.png) | ![Medieval Sword](assets/medieval_sword_preview.png) |
+
+*(Also includes [Knight Helmet](assets/knight_helmet_preview.png) and [Copper-Ceramic Teapot](assets/teapot_6view_preview.png).)*
 
 ---
 
@@ -76,6 +78,36 @@ Each part is reconstructed independently (~3× preset cost) as named glTF nodes 
 
 ---
 
+## Agent-First 3D Post-Processing Toolkit (`banana2mesh mesh`)
+
+Inspect, render, clean, sculpt, retopologize, unwrap/rebake UVs, and repair `.glb` / `.obj` assets directly from the CLI on CPU (zero GPU or Blender required) with full `--json` contracts and UV-seam-safe canonical geometry:
+
+| Command | What It Does |
+| :--- | :--- |
+| `mesh inspect` | Topology health (watertightness, non-manifold, connected islands, micro-folds >165°), bbox, materials, and repair hints |
+| `mesh render` | CPU PBR / Clay / World-Normals / Wireframe sheets (`turntable`, `ortho6`, `diagnostic`, `closeup`) + **`--annotate` 3D world-coordinate rulers** |
+| `mesh probe` | Exact nearest-point, Möller–Trumbore raycast hit, and axis cross-section slice measurements |
+| `mesh clean` | Strip floating debris islands, degenerate/duplicate tris, micro-folds (`--fix-folds`), UV-safe weld |
+| `mesh smooth` | Volume-preserving Taubin/Laplacian smoothing with `--preserve-creases` and 3D region/falloff masks |
+| `mesh sculpt` | 7 UV-seam-safe local brushes (`push`, `pull`, `move`, `flatten`, `pinch`, `sharpen`, `crease` along `--line`/`--sphere`/`--box`) |
+| `mesh symmetry` / `clip` / `fill-holes` | Bilateral symmetry enforcement, 3D region clipping, and closed boundary-loop capping |
+| `mesh decimate` | UV-seam-locked Garland-Heckbert QEM polygon reduction with topological link-condition & flip guard |
+| `mesh retopo` | Curvature-aligned **Quad Retopology** (quad-dominant or **100% `--all-quad`** with shrinkwrap + native quad `.obj` export) |
+| `mesh uv` | `inspect`, angle-based `unwrap`, and `repack` with **world-space-consistent PBR Albedo + Tangent-Space Normal rebaking** |
+| `mesh texture` / `material` | PBR metallic/roughness tuning, PNG export/swap, normal-strength scaling, and **3D-region harmonic UV texture inpainting** |
+| `mesh split` / `merge` / `convert` / `pipeline` | Multi-part GLB split/merge, GLB↔OBJ conversion, and single-pass JSON recipe batching |
+
+```bash
+# Inspect, render with 3D coordinate rulers, heal a 3D spot, decimate to 24k tris, and re-unwrap UVs:
+uv run banana2mesh mesh inspect output/samurai_katana_4k/asset.glb --json
+uv run banana2mesh mesh render output/samurai_katana_4k/asset.glb --mode closeup --focus-region bottom --annotate -o rulers.png
+uv run banana2mesh mesh texture output/samurai_katana_4k/asset.glb --inpaint-region --box 0.03,-0.91,-0.03,0.07,-0.88,0.03 -o healed.glb
+uv run banana2mesh mesh retopo healed.glb --target-quads 28000 --all-quad -o allquad.glb --quad-obj allquad.obj
+uv run banana2mesh mesh uv unwrap healed.glb --angle-threshold 48 --tex-size 2048 -o clean_uv.glb
+```
+
+---
+
 ## Antigravity UI Plugin (No Browser Needed)
 
 Banana2Mesh ships as a native **Antigravity Sidecar UI + Skill plugin** (`plugin.json` + `sidecars/banana2mesh_studio/` + `skills/banana2mesh/SKILL.md`) — zero MCP server required.
@@ -138,10 +170,10 @@ Then open **Banana2Mesh Studio** directly in Antigravity's side pane (`sidecar:/
 
 ---
 
-## What Works Best & Current Limitations (v0.3)
+## What Works Best & Current Limitations (v0.4)
 
-- **Great at:** Hero props, helmets, armor, weapons, furniture, pottery, modular stylized characters (with embedded 2K/3K UV albedo + tangent-space normal maps), vehicles, architectural pieces.
-- **Current limitations *(planned for future updates)*:** Very thin wispy hair/fur, transparent refractive glass, deeply occluded hollow interiors not visible from the 6 orthographic views, and automatic quad-retopology / mesh decimation (on the roadmap).
+- **Great at:** Hero props, helmets, armor, weapons (including slender swords with automatic zoomed/rotated Top & Bottom `viewScale` registration), furniture, pottery, modular stylized characters (with embedded 2K/3K UV albedo + tangent-space normal maps), game-ready quad-retopo & clean UV rebaking.
+- **Current limitations *(planned for future updates)*:** Very thin wispy hair/fur, transparent refractive glass, deeply occluded hollow interiors not visible from the 6 orthographic views, and procedural CAD/parametric hybrid generation (on the v1.0 roadmap).
 
 ## License
 

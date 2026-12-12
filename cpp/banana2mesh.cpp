@@ -260,6 +260,8 @@ struct OrthoView {
     // Bounding box in quadrant pixel coords
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     float cx = 0.0f, cy = 0.0f;
+    // Per-view orthographic zoom factor relative to global pxPerWorld (1.0 = native 1:1; >1.32 = zoomed closeup view)
+    float viewScale = 1.0f;
     // Sub-pixel 2D seam alignment offsets applied strictly during texture/normal sampling
     float texOffU = 0.0f, texOffV = 0.0f;
 
@@ -393,9 +395,14 @@ struct OrthoView {
         }
     }
 
+    inline float effectivePxPerWorld(float pxPerWorld) const {
+        return pxPerWorld * viewScale;
+    }
+
     inline void project(const Vec3& p, float pxPerWorld, float& u, float& v, float& z) const {
-        u = cx + dot(p, right) * pxPerWorld;
-        v = cy - dot(p, up) * pxPerWorld;
+        const float s = pxPerWorld * viewScale;
+        u = cx + dot(p, right) * s;
+        v = cy - dot(p, up) * s;
         z = dot(p, toward);
     }
 
@@ -1121,16 +1128,18 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
                     float d2d = vw.sampleSDFPx(u, vv);
 
                     // 1) Sub-pixel Silhouette Contour Residual (strictly grazing vertices near target contour)
+                    const float vwScale = vw.effectivePxPerWorld(pxPerWorld);
+                    const float vwTargetSdfPx = -sdfOffset * vwScale;
                     if (absCos < 0.28f) {
-                        float rPx = d2d - targetSdfPx;
+                        float rPx = d2d - vwTargetSdfPx;
                         if (std::abs(rPx) < 3.0f) {
                             float gu = vw.sampleSDFPx(u + 0.5f, vv) - vw.sampleSDFPx(u - 0.5f, vv);
                             float gv = vw.sampleSDFPx(u, vv + 0.5f) - vw.sampleSDFPx(u, vv - 0.5f);
                             float gLen = std::sqrt(gu * gu + gv * gv);
                             if (gLen > 0.25f) {
-                                // Gradient in world-space units (normalized so 1px residual -> worldPerPx step)
+                                // Gradient in world-space units (normalized so 1px residual -> vwWorldPerPx step)
                                 Vec3 gDir = (vw.right * gu - vw.up * gv) * (1.0f / gLen);
-                                float rWorld = rPx * worldPerPx;
+                                float rWorld = rPx / vwScale;
                                 float wGraz = smoothstep(0.28f, 0.05f, absCos);
                                 float wHub = (std::abs(rPx) <= huberSil) ? 1.0f : (huberSil / std::abs(rPx));
                                 float w = lambdaSil * wGraz * wHub;
@@ -1151,7 +1160,7 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
                     }
 
                     // 2) Record deep interior front-facing views for cross-view MVS (away from 2D rim outlines)
-                    if (cosA > 0.28f && d2d < (targetSdfPx - 6.0f) && nVis < 6) {
+                    if (cosA > 0.28f && d2d < (vwTargetSdfPx - 6.0f) && nVis < 6) {
                         visViews[nVis] = v;
                         visU[nVis] = u;
                         visV[nVis] = vv;
@@ -1167,22 +1176,24 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
                     float gMvs = 0.0f;
                     for (int a = 0; a < nVis; ++a) {
                         const OrthoView& va = views[visViews[a]];
+                        const float vaScale = va.effectivePxPerWorld(pxPerWorld);
                         Vec3 dIadu = va.albedo.sampleRGBBilinear(visU[a] + 0.5f, visV[a])
                                    - va.albedo.sampleRGBBilinear(visU[a] - 0.5f, visV[a]);
                         Vec3 dIadv = va.albedo.sampleRGBBilinear(visU[a], visV[a] + 0.5f)
                                    - va.albedo.sampleRGBBilinear(visU[a], visV[a] - 0.5f);
-                        float dUa_dn = dot(va.right, ng) * pxPerWorld;
-                        float dVa_dn = -dot(va.up, ng) * pxPerWorld;
+                        float dUa_dn = dot(va.right, ng) * vaScale;
+                        float dVa_dn = -dot(va.up, ng) * vaScale;
                         Vec3 dIa_dn = dIadu * dUa_dn + dIadv * dVa_dn;
 
                         for (int k = a + 1; k < nVis; ++k) {
                             const OrthoView& vk = views[visViews[k]];
+                            const float vkScale = vk.effectivePxPerWorld(pxPerWorld);
                             Vec3 dIkdu = vk.albedo.sampleRGBBilinear(visU[k] + 0.5f, visV[k])
                                        - vk.albedo.sampleRGBBilinear(visU[k] - 0.5f, visV[k]);
                             Vec3 dIkdv = vk.albedo.sampleRGBBilinear(visU[k], visV[k] + 0.5f)
                                        - vk.albedo.sampleRGBBilinear(visU[k], visV[k] - 0.5f);
-                            float dUk_dn = dot(vk.right, ng) * pxPerWorld;
-                            float dVk_dn = -dot(vk.up, ng) * pxPerWorld;
+                            float dUk_dn = dot(vk.right, ng) * vkScale;
+                            float dVk_dn = -dot(vk.up, ng) * vkScale;
                             Vec3 dIk_dn = dIkdu * dUk_dn + dIkdv * dVk_dn;
 
                             Vec3 rCol = visRGB[a] - visRGB[k];
@@ -1193,8 +1204,9 @@ static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerW
 
                             float wPair = std::sqrt(visCos[a] * visCos[k]);
                             float wHub = (rNorm <= huberMvs) ? 1.0f : (huberMvs / rNorm);
-                            // Normalize Jacobian scale by pxPerWorld^2 so step stays in world units
-                            float w = lambdaMvs * wPair * wHub * (worldPerPx * worldPerPx);
+                            // Normalize Jacobian scale by max view pxPerWorld^2 so step stays in world units
+                            float invMaxScale = 1.0f / std::max(vaScale, vkScale);
+                            float w = lambdaMvs * wPair * wHub * (invMaxScale * invMaxScale);
                             hMvs += w * j2;
                             gMvs -= w * dot(jN, rCol);
                             ++mvsCnt;
@@ -1745,7 +1757,8 @@ static void alignMeshToInputNormalsIterative(
                 int ix = std::clamp(int(std::round(u)), 0, qw - 1);
                 int iy = std::clamp(int(std::round(vv)), 0, qh - 1);
                 if (z < views[v].meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps) continue;
-                float rPx = views[v].sampleSDFPx(u, vv) - targetSdfPx;
+                const float vwScale = views[v].effectivePxPerWorld(pxPerWorld);
+                float rPx = views[v].sampleSDFPx(u, vv) - (-sdfOffset * vwScale);
                 if (std::abs(rPx) >= 3.0f) continue;
                 float gu = views[v].sampleSDFPx(u + 0.5f, vv) - views[v].sampleSDFPx(u - 0.5f, vv);
                 float gv = views[v].sampleSDFPx(u, vv + 0.5f) - views[v].sampleSDFPx(u, vv - 0.5f);
@@ -1755,7 +1768,7 @@ static void alignMeshToInputNormalsIterative(
                     float w = lambdaSil * smoothstep(0.26f, 0.05f, absCos);
                     if (w > silW[idx]) {
                         silDir[idx] = g;
-                        silRhs[idx] = dot(g, p) - rPx * worldPerPx;
+                        silRhs[idx] = dot(g, p) - rPx / vwScale;
                         silW[idx] = w;
                     }
                 }
@@ -3205,29 +3218,78 @@ int main(int argc, char** argv) {
             log << "  Note: --skip-views entry '" << skipList[s] << "' did not match any view in this layout.\n";
         }
     }
-    // Automatic orthographic Z-consistency guard:
-    // If Top or Bottom view's Z-extent deviates >32% from side views' Z-extent (e.g. model drew Top-Down
-    // with a tilted 45-deg perspective camera on a standing character), auto-skip it so it never slices the face/body.
+    // Automatic orthographic Z-consistency & zoomed Top/Bottom registration guard:
+    // - If Top/Bottom matches horizontal extents at 1:1 (ratio in [0.72, 1.32]), keep native scale=1.
+    // - If Top/Bottom is an isotropic zoomed-in orthographic closeup (e.g. a 4x zoomed katana tsuba,
+    //   unrotated OR 90-deg rotated where both X and Z scale uniformly by k in (1.32, 6.5] with <=22%
+    //   aspect drift), automatically register its per-view viewScale (and 90-deg right-handed basis)
+    //   so its full 4K silhouette, albedo, and normal relief map 1:1 onto the 3D cross-section!
+    // - Otherwise (e.g. tilted perspective Top view of a standing character where X~1.0x and Z~2.2x),
+    //   auto-skip it so it never slices the face/body.
     if (is6View && !useCalibRef) {
+        int frontW = 0, frontCnt = 0;
         int sideW = 0, sideCnt = 0;
         for (int i = 0; i < numViews; ++i) {
-            if (!views[i].skipped && (views[i].name == "Right" || views[i].name == "Left")) {
+            if (views[i].skipped) continue;
+            if (views[i].name == "Front" || views[i].name == "Back") {
+                frontW += (views[i].x1 - views[i].x0 + 1);
+                ++frontCnt;
+            } else if (views[i].name == "Right" || views[i].name == "Left") {
                 sideW += (views[i].x1 - views[i].x0 + 1);
                 ++sideCnt;
             }
         }
         if (sideCnt > 0 && sideW > 0) {
             float avgSideZ = float(sideW) / float(sideCnt);
+            float avgFrontX = (frontCnt > 0 && frontW > 0) ? (float(frontW) / float(frontCnt)) : 0.0f;
             for (int i = 0; i < numViews; ++i) {
                 if (!views[i].skipped && (views[i].name == "Top" || views[i].name == "Bottom")) {
-                    float tbZ = float(views[i].y1 - views[i].y0 + 1);
-                    float ratio = tbZ / avgSideZ;
+                    float tbW = float(views[i].x1 - views[i].x0 + 1);
+                    float tbH = float(views[i].y1 - views[i].y0 + 1);
+                    float ratio = tbH / avgSideZ;
                     if (ratio > 1.32f || ratio < 0.72f) {
-                        views[i].skipped = true;
-                        --activeViews;
-                        log << "  Auto-skipped " << views[i].name
-                            << ": perspective Z-extent mismatch vs side views ("
-                            << int(tbZ) << "px vs " << int(avgSideZ) << "px, ratio=" << ratio << ")\n";
+                        bool registered = false;
+                        if (avgFrontX > 1.0f) {
+                            float rx = tbW / avgFrontX;
+                            float rz = tbH / avgSideZ;
+                            float unrotIso = std::max(rx, rz) / std::max(1e-4f, std::min(rx, rz));
+                            float unrotZoom = 0.5f * (rx + rz);
+                            bool okUnrot = (rx > 1.32f && rz > 1.32f && unrotIso <= 1.22f && unrotZoom <= 6.5f);
+
+                            float rx90 = tbH / avgFrontX;
+                            float rz90 = tbW / avgSideZ;
+                            float rotIso = std::max(rx90, rz90) / std::max(1e-4f, std::min(rx90, rz90));
+                            float rotZoom = 0.5f * (rx90 + rz90);
+                            bool okRot = (rx90 > 1.32f && rz90 > 1.32f && rotIso <= 1.22f && rotZoom <= 6.5f);
+
+                            if (okRot && (!okUnrot || rotIso < unrotIso - 0.04f)) {
+                                views[i].viewScale = rotZoom;
+                                if (views[i].name == "Top") {
+                                    views[i].right = {0.0f, 0.0f, 1.0f};
+                                    views[i].up    = {1.0f, 0.0f, 0.0f};
+                                } else {
+                                    views[i].right = {0.0f, 0.0f, -1.0f};
+                                    views[i].up    = {1.0f, 0.0f, 0.0f};
+                                }
+                                registered = true;
+                                log << "  Auto-registered zoomed+90deg-rotated " << views[i].name
+                                    << ": viewScale=" << rotZoom << " (rx90=" << rx90 << ", rz90=" << rz90
+                                    << ", iso=" << rotIso << ")\n";
+                            } else if (okUnrot) {
+                                views[i].viewScale = unrotZoom;
+                                registered = true;
+                                log << "  Auto-registered zoomed " << views[i].name
+                                    << ": viewScale=" << unrotZoom << " (rx=" << rx << ", rz=" << rz
+                                    << ", iso=" << unrotIso << ")\n";
+                            }
+                        }
+                        if (!registered) {
+                            views[i].skipped = true;
+                            --activeViews;
+                            log << "  Auto-skipped " << views[i].name
+                                << ": perspective Z-extent mismatch vs side views ("
+                                << int(tbH) << "px vs " << int(avgSideZ) << "px, ratio=" << ratio << ")\n";
+                        }
                     }
                 }
             }
@@ -3328,10 +3390,11 @@ int main(int argc, char** argv) {
         auto accumViewBBox = [&](const std::vector<OrthoView>& vlist, float invScale) {
             for (const auto& vw : vlist) {
                 if (vw.skipped) continue;
-                float u0 = (float(vw.x0) - vw.cx) * invScale;
-                float u1 = (float(vw.x1) - vw.cx) * invScale;
-                float v0 = (vw.cy - float(vw.y1)) * invScale;
-                float v1 = (vw.cy - float(vw.y0)) * invScale;
+                const float vwInvScale = invScale / vw.viewScale;
+                float u0 = (float(vw.x0) - vw.cx) * vwInvScale;
+                float u1 = (float(vw.x1) - vw.cx) * vwInvScale;
+                float v0 = (vw.cy - float(vw.y1)) * vwInvScale;
+                float v1 = (vw.cy - float(vw.y0)) * vwInvScale;
                 // Expand each world axis measured by this orthographic camera's right/up basis
                 auto expandAxis = [&](const Vec3& axis, float lo, float hi) {
                     if (std::abs(axis.x) > 0.5f) {
@@ -3489,7 +3552,7 @@ int main(int argc, char** argv) {
                     float u, vv, z;
                     views[v].project(p, pxPerWorld, u, vv, z);
                     float dPartPx = views[v].sampleSDFPx(u, vv);
-                    float dWorld = dPartPx * worldPerPx;
+                    float dWorld = dPartPx / views[v].effectivePxPerWorld(pxPerWorld);
                     if (dWorld > maxUnprotectedSdf) maxUnprotectedSdf = dWorld;
                     if (dPartPx <= 0.0f) {
                         ++partSeen;
@@ -3728,14 +3791,15 @@ int main(int argc, char** argv) {
         auto calibrateAllViewsFromSDF = [&](const std::vector<float>& refSdf, float binQ, int passNum) {
             const bool allowPava = (activeViews <= 4);
             for (int v = 0; v < numViews; ++v) {
-                if (views[v].skipped || !views[v].hasDepth) continue;
+                if (views[v].skipped || !views[v].hasDepth || views[v].viewScale > 1.32f) continue;
+                const float vwWorldPerPx = 1.0f / views[v].effectivePxPerWorld(pxPerWorld);
                 std::vector<float> dSamples, zSamples;
                 int stepPx = 4;
                 for (int py = views[v].y0 + 4; py <= views[v].y1 - 4; py += stepPx) {
                     for (int px = views[v].x0 + 4; px <= views[v].x1 - 4; px += stepPx) {
                         if (views[v].sdfPx[static_cast<size_t>(py) * qw + px] > -6.0f) continue;
-                        float wu = (float(px) - views[v].cx) * worldPerPx;
-                        float wv = (views[v].cy - float(py)) * worldPerPx;
+                        float wu = (float(px) - views[v].cx) * vwWorldPerPx;
+                        float wv = (views[v].cy - float(py)) * vwWorldPerPx;
                         Vec3 base = views[v].right * wu + views[v].up * wv;
                         for (float t = 0.95f; t >= -0.95f; t -= 0.008f) {
                             Vec3 p = base + views[v].toward * t;
