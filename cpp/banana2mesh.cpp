@@ -267,7 +267,10 @@ struct OrthoView {
     //   toward: direction toward camera (higher depth = larger dot(p, toward))
     Vec3 right, up, toward;
 
-    // Affine depth calibration: world_z = depthScale * depth01 + depthBias
+    // Affine + monotone PAVA isotonic depth calibration: world_z = evalDepthZ(depth01)
+    static constexpr int DEPTH_LUT_N = 33;
+    float depthLUT[DEPTH_LUT_N] = {};
+    bool hasDepthLUT = false;
     float depthScale = 0.0f;
     float depthBias = 0.0f;
     bool hasDepth = false;
@@ -534,14 +537,27 @@ struct OrthoView {
         return normalize(right * nc.x + up * nc.y + toward * nc.z);
     }
 
+    float evalDepthZ(float d01) const {
+        if (hasDepthLUT) {
+            float t = std::clamp(d01, 0.0f, 1.0f) * float(DEPTH_LUT_N - 1);
+            int i0 = std::min(static_cast<int>(t), DEPTH_LUT_N - 2);
+            float f = t - float(i0);
+            return depthLUT[i0] * (1.0f - f) + depthLUT[i0 + 1] * f;
+        }
+        return depthScale * d01 + depthBias;
+    }
+
     // Scale-invariant, saturation-aware two-sided depth-layer visibility gate in [0, 1].
-    // Rejects genuine multi-layer occlusion bleed (e.g. hip behind hand, gauntlet over waist potion)
-    // while exempting thin forward protrusions clamped near the P95 depth ceiling (d01 -> 1.0, e.g. helmet crests).
+    // Uses the nonlinear PAVA depth LUT to reject genuine multi-layer occlusion bleed
+    // (e.g. torso over arm, hip behind hand, gauntlet over waist potion) while exempting
+    // thin forward protrusions clamped near the P95 depth ceiling (d01 -> 1.0, e.g. helmet crests).
     float evalDepthLayerGate(float u, float v, float z) const {
         if (depthScale <= 0.0f) return 1.0f;
         float d01 = sampleDepth01(u, v);
-        float zPred = depthScale * d01 + depthBias;
-        float tol = std::max(0.095f, 0.30f * depthScale);
+        float zPred = evalDepthZ(d01);
+        float tol = hasDepthLUT
+            ? std::clamp(0.18f * depthScale, 0.058f, 0.22f)
+            : std::max(0.095f, 0.30f * depthScale);
         float effGap = 0.0f;
         if (z >= zPred) {
             float clampEx = 1.0f - smoothstep(0.82f, 0.93f, d01);
@@ -1538,9 +1554,23 @@ static void alignMeshToInputNormalsIterative(
                 float depthGate = views[v].evalDepthLayerGate(u, vv, z);
                 if (depthGate <= 1e-4f) continue;
                 float rimW = smoothstep(0.0f, -4.0f, d2d);
-                float w = std::pow(cosA, 2.5f) * (0.10f + 0.90f * rimW) * depthGate;
+                float canon = (views[v].name == "Front" || views[v].name == "Back") ? 1.18f : 1.0f;
                 Vec3 wn = views[v].sampleWorldNormal(u, vv);
                 if (dot(wn, ng) > 0.15f) {
+                    float cosSelf = std::max(0.0f, dot(wn, views[v].toward));
+                    float maxOther = cosSelf;
+                    for (int k = 0; k < numViews; ++k) {
+                        if (!views[k].skipped) maxOther = std::max(maxOther, dot(wn, views[k].toward));
+                    }
+                    float ownRatio = cosSelf / std::max(maxOther, 1e-4f);
+                    float misproj = std::max(0.0f, cosA - cosSelf);
+                    float ownGate = 1.0f;
+                    if (ownRatio < 0.96f && misproj > 0.10f) {
+                        float pOwn = smoothstep(0.96f, 0.86f, ownRatio);
+                        float pMis = smoothstep(0.10f, 0.24f, misproj);
+                        ownGate = 1.0f - 0.995f * (pOwn * pMis);
+                    }
+                    float w = std::pow(cosA, 2.5f) * (0.10f + 0.90f * rimW) * depthGate * canon * ownGate;
                     nAcc += wn * w;
                     wSum += w;
                 }
@@ -2239,7 +2269,20 @@ static BakedAtlas bakeUVAtlasAndTextures(
                 float nrmW = 0.25f;
 
                 if (triChart[t] >= 0) {
+                    struct TexSample {
+                        Vec3 col;
+                        Vec3 wn;
+                        float wC;
+                        float wN;
+                        bool hasN;
+                    };
+                    TexSample samples[6];
+                    int nSamples = 0;
+                    int bestS = 0;
+                    float bestW = -1.0f;
+
                     for (int v : activeList) {
+                        if (nSamples >= 6) break;
                         const OrthoView& vw = views[v];
                         float cosA = dot(ng, vw.toward);
                         if (cosA <= 0.06f) continue;
@@ -2258,16 +2301,58 @@ static BakedAtlas bakeUVAtlasAndTextures(
                         float depthGate = vw.evalDepthLayerGate(pu, pv, pz);
                         if (depthGate <= 1e-4f) continue;
 
-                        float wC = std::pow(cosA, 3.0f) * rimFactor * depthGate;
-                        colAcc += vw.albedo.sampleRGBBilinear(pu + vw.texOffU, pv + vw.texOffV) * wC;
-                        colW += wC;
-
+                        float canon = (vw.name == "Front" || vw.name == "Back") ? 1.18f : 1.0f;
+                        float ownGate = 1.0f;
+                        bool hasN = false;
+                        Vec3 wnSample(0, 0, 0);
+                        float wNSample = 0.0f;
                         if (useNormal && vw.hasNormal) {
-                            float wN = std::pow(cosA, 2.5f) * rimFactor * depthGate;
                             Vec3 wn = vw.sampleWorldNormal(pu + vw.texOffU, pv + vw.texOffV);
-                            if (dot(wn, ng) > 0.0f) {
-                                nrmAcc += wn * wN;
-                                nrmW += wN;
+                            float cosMatch = dot(wn, ng);
+                            if (cosMatch > 0.0f) {
+                                float cosSelf = std::max(0.0f, dot(wn, vw.toward));
+                                float maxOther = cosSelf;
+                                for (int k : activeList) {
+                                    maxOther = std::max(maxOther, dot(wn, views[k].toward));
+                                }
+                                float ownRatio = cosSelf / std::max(maxOther, 1e-4f);
+                                // Anti-doubling gate: suppress misprojected pixels whose own input normal belongs
+                                // to a perpendicular view while the 3D triangle strongly faces view v (e.g. profile eye on temple)
+                                float misproj = std::max(0.0f, cosA - cosSelf);
+                                if (ownRatio < 0.96f && misproj > 0.10f) {
+                                    float pOwn = smoothstep(0.96f, 0.86f, ownRatio);
+                                    float pMis = smoothstep(0.10f, 0.24f, misproj);
+                                    ownGate = 1.0f - 0.995f * (pOwn * pMis);
+                                }
+                                hasN = true;
+                                wnSample = wn;
+                                wNSample = std::pow(cosA, 2.5f) * rimFactor * depthGate * canon * ownGate;
+                            }
+                        }
+                        float wC = std::pow(cosA, 3.0f) * rimFactor * depthGate * canon * ownGate;
+                        Vec3 cSample = vw.albedo.sampleRGBBilinear(pu + vw.texOffU, pv + vw.texOffV);
+                        if (wC > bestW) { bestW = wC; bestS = nSamples; }
+                        samples[nSamples++] = {cSample, wnSample, wC, wNSample, hasN};
+                    }
+
+                    // Bilateral photometric-agreement fusion: smooth seamless blend where views agree,
+                    // while suppressing grazing misaligned decals (e.g. side-profile eye/strap doubling)
+                    if (nSamples > 0) {
+                        const Vec3& cDom = samples[bestS].col;
+                        constexpr float inv2SigmaC2 = 1.0f / (2.0f * 0.14f * 0.14f);
+                        for (int k = 0; k < nSamples; ++k) {
+                            float agree = 1.0f;
+                            if (k != bestS) {
+                                Vec3 dc = samples[k].col - cDom;
+                                agree = std::exp(-dot(dc, dc) * inv2SigmaC2);
+                            }
+                            float wcEff = samples[k].wC * agree;
+                            colAcc += samples[k].col * wcEff;
+                            colW += wcEff;
+                            if (samples[k].hasN) {
+                                float wnEff = samples[k].wN * (0.25f + 0.75f * agree);
+                                nrmAcc += samples[k].wn * wnEff;
+                                nrmW += wnEff;
                             }
                         }
                     }
@@ -3170,7 +3255,11 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Step 2: Calibrate each view's affine depth map against the Visual Hull front surface
+    // Step 2: 2-Pass Coupled Monotone PAVA Isotonic Depth Calibration & Smooth C1 Eikonal Carving
+    // Pass 1 calibrates nonlinear monotone LUTs on the raw Visual Hull and carves primary extrusions
+    // (bust-on-arm lobes, forearm-on-waist extrusions, boxy corners); Pass 2 re-calibrates each view's
+    // PAVA LUT directly against the carved surface so side views (Right/Left) are free of phantom
+    // Visual Hull bias, then evaluates the final clean SDF from hullSdf.
     if (useDepth && cfg.depthCarveWeight > 0.0f) {
         auto pctInPlace = [](std::vector<float>& a, float p) -> float {
             size_t k = static_cast<size_t>(std::clamp(p, 0.0f, 1.0f) * float(a.size() - 1));
@@ -3178,11 +3267,133 @@ int main(int argc, char** argv) {
             return a[k];
         };
 
+        auto fitMonotoneDepthLUT = [&](const std::vector<float>& dSamples, const std::vector<float>& zSamples,
+                                       float binQuantile, OrthoView& vw) -> bool {
+            if (dSamples.size() < 400) return false;
+            constexpr int K = 16;
+            std::vector<std::vector<float>> bins(K);
+            for (size_t i = 0; i < dSamples.size(); ++i) {
+                int b = std::clamp(static_cast<int>(dSamples[i] * float(K)), 0, K - 1);
+                bins[b].push_back(zSamples[i]);
+            }
+            float y[K];
+            float w[K];
+            bool ok[K];
+            int validCount = 0;
+            for (int b = 0; b < K; ++b) {
+                if (bins[b].size() >= 12) {
+                    y[b] = pctInPlace(bins[b], binQuantile);
+                    w[b] = static_cast<float>(bins[b].size());
+                    ok[b] = true;
+                    ++validCount;
+                } else {
+                    y[b] = 0.0f; w[b] = 1.0f; ok[b] = false;
+                }
+            }
+            if (validCount < 3) return false;
+
+            // Interpolate empty interior bins & extrapolate edge bins conservatively
+            int firstOk = -1, lastOk = -1;
+            for (int b = 0; b < K; ++b) {
+                if (ok[b]) { if (firstOk < 0) firstOk = b; lastOk = b; }
+            }
+            for (int b = firstOk + 1; b < lastOk; ++b) {
+                if (ok[b]) continue;
+                int l = b - 1; while (l > firstOk && !ok[l]) --l;
+                int r = b + 1; while (r < lastOk && !ok[r]) ++r;
+                float t = float(b - l) / float(std::max(1, r - l));
+                y[b] = y[l] * (1.0f - t) + y[r] * t;
+            }
+            float lowSlope = 0.0f, highSlope = 0.0f;
+            if (lastOk > firstOk) {
+                int n1 = firstOk + 1; while (n1 < lastOk && !ok[n1]) ++n1;
+                lowSlope = std::clamp((y[n1] - y[firstOk]) / float(n1 - firstOk), 0.0f, 0.15f);
+                int p1 = lastOk - 1; while (p1 > firstOk && !ok[p1]) --p1;
+                highSlope = std::clamp((y[lastOk] - y[p1]) / float(lastOk - p1), 0.0f, 0.15f);
+            }
+            for (int b = firstOk - 1; b >= 0; --b) y[b] = y[b + 1] - lowSlope;
+            for (int b = lastOk + 1; b < K; ++b) y[b] = y[b - 1] + highSlope;
+
+            // Weighted Pool Adjacent Violators Algorithm (PAVA) -> exact monotone non-decreasing regression
+            struct Block { float val; float wt; int cnt; };
+            std::vector<Block> blk;
+            blk.reserve(K);
+            for (int b = 0; b < K; ++b) blk.push_back({y[b], w[b], 1});
+            for (size_t i = 0; i + 1 < blk.size(); ) {
+                if (blk[i].val > blk[i + 1].val) {
+                    float ws = blk[i].wt + blk[i + 1].wt;
+                    blk[i].val = (blk[i].val * blk[i].wt + blk[i + 1].val * blk[i + 1].wt) / std::max(ws, 1e-6f);
+                    blk[i].wt = ws;
+                    blk[i].cnt += blk[i + 1].cnt;
+                    blk.erase(blk.begin() + static_cast<std::ptrdiff_t>(i + 1));
+                    if (i > 0) --i;
+                } else {
+                    ++i;
+                }
+            }
+            int pos = 0;
+            for (const auto& bl : blk) {
+                for (int c = 0; c < bl.cnt && pos < K; ++c) y[pos++] = bl.val;
+            }
+            // Gentle [0.2, 0.6, 0.2] interior smoothing + monotone clamp to remove PAVA step corners
+            float ys[K];
+            ys[0] = y[0]; ys[K - 1] = y[K - 1];
+            for (int b = 1; b < K - 1; ++b) ys[b] = 0.20f * y[b - 1] + 0.60f * y[b] + 0.20f * y[b + 1];
+            for (int b = 1; b < K; ++b) ys[b] = std::max(ys[b], ys[b - 1]);
+
+            float span = ys[K - 1] - ys[0];
+            if (span <= 0.05f || span > 2.4f) return false;
+
+            // Resample bin centers (b + 0.5) / K onto uniform LUT grid d01 in [0, 1]
+            // On --calib-ref modular shells (e.g. hair with chroma-masked body), cap upward Visual Hull
+            // extrusion bias against the affine (P15, P95) line so rear braids/capes still carve cleanly.
+            float affScale = 0.0f, affBias = 0.0f;
+            bool hasAffCap = false;
+            if (useCalibRef) {
+                std::vector<float> ds = dSamples, zs = zSamples;
+                float dLo = pctInPlace(ds, 0.15f), dHi = pctInPlace(ds, 0.95f);
+                float zLo = pctInPlace(zs, 0.15f), zHi = pctInPlace(zs, 0.95f);
+                if (dHi - dLo > 0.08f) {
+                    float sc = (zHi - zLo) / (dHi - dLo);
+                    if (sc > 0.05f && sc <= 2.4f) {
+                        affScale = sc;
+                        affBias = zHi - sc * dHi;
+                        hasAffCap = true;
+                    }
+                }
+            }
+            for (int i = 0; i < OrthoView::DEPTH_LUT_N; ++i) {
+                float d = float(i) / float(OrthoView::DEPTH_LUT_N - 1);
+                float bf = d * float(K) - 0.5f;
+                float zv = 0.0f;
+                if (bf <= 0.0f) {
+                    float s0 = std::max(0.0f, ys[1] - ys[0]);
+                    zv = ys[0] + bf * s0;
+                } else if (bf >= float(K - 1)) {
+                    float s1 = std::max(0.0f, ys[K - 1] - ys[K - 2]);
+                    zv = ys[K - 1] + (bf - float(K - 1)) * s1;
+                } else {
+                    int b0 = static_cast<int>(bf);
+                    float f = bf - float(b0);
+                    zv = ys[b0] * (1.0f - f) + ys[b0 + 1] * f;
+                }
+                if (hasAffCap) {
+                    zv = std::min(zv, affScale * d + affBias);
+                }
+                vw.depthLUT[i] = zv;
+            }
+            for (int i = 1; i < OrthoView::DEPTH_LUT_N; ++i) {
+                vw.depthLUT[i] = std::max(vw.depthLUT[i], vw.depthLUT[i - 1]);
+            }
+            vw.hasDepthLUT = true;
+            vw.depthScale = std::max(0.05f, vw.depthLUT[OrthoView::DEPTH_LUT_N - 1] - vw.depthLUT[0]);
+            vw.depthBias  = vw.depthLUT[0];
+            return true;
+        };
+
+        // Pre-stretch foreground depth [P5, P95] -> [0, 1], bilateral-filter, and build dilated depthMax once
         for (int v = 0; v < numViews; ++v) {
             if (views[v].skipped || !views[v].hasDepth) continue;
-
-            // Stretch/normalize foreground depth contrast to [0, 1] via 5th-95th percentiles
-            // so low-contrast depth maps (e.g. Front/Back on slender characters) calibrate reliably
             int dw = views[v].depthImg.w, dh = views[v].depthImg.h;
             int aw = views[v].albedo.w,   ah = views[v].albedo.h;
             std::vector<float> fgDepths;
@@ -3209,60 +3420,11 @@ int main(int argc, char** argv) {
                         << dP5 << ", " << dP95 << "] -> [0, 1]\n";
                 }
             }
-            // Bilateral pre-filter removes 8-bit quantization staircases (63-80 levels) while keeping real occlusion steps sharp
             views[v].bilateralFilterDepth(4, 0.075f);
-
-            // Collect (depth01, hull_front_z) samples on interior pixels
-            std::vector<float> dSamples, zSamples;
-            int stepPx = 4;
-            for (int py = views[v].y0 + 4; py <= views[v].y1 - 4; py += stepPx) {
-                for (int px = views[v].x0 + 4; px <= views[v].x1 - 4; px += stepPx) {
-                    if (views[v].sdfPx[static_cast<size_t>(py) * qw + px] > -6.0f) continue; // away from rim
-                    // Raymarch along -toward from +0.95 to -0.95 to find Visual Hull front hit
-                    float wu = (float(px) - views[v].cx) * worldPerPx;
-                    float wv = (views[v].cy - float(py)) * worldPerPx;
-                    Vec3 base = views[v].right * wu + views[v].up * wv;
-                    for (float t = 0.95f; t >= -0.95f; t -= 0.01f) {
-                        Vec3 p = base + views[v].toward * t;
-                        int ix = std::clamp(int((p.x + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
-                        int iy = std::clamp(int((p.y + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
-                        int iz = std::clamp(int((p.z + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
-                        if (sdf[idx3(ix, iy, iz)] <= 0.0f) {
-                            dSamples.push_back(views[v].sampleDepth01(float(px), float(py)));
-                            zSamples.push_back(t);
-                            break;
-                        }
-                    }
-                }
-            }
-            if (dSamples.size() >= 400) {
-                float dLo = pctInPlace(dSamples, 0.15f), dHi = pctInPlace(dSamples, 0.95f);
-                float zLo = pctInPlace(zSamples, 0.15f), zHi = pctInPlace(zSamples, 0.95f);
-                if (dHi - dLo > 0.08f) {
-                    float scale = (zHi - zLo) / (dHi - dLo);
-                    if (scale > 0.05f && scale <= 2.4f) {
-                        views[v].depthScale = scale;
-                        views[v].depthBias  = zHi - scale * dHi;
-                        // Tighter 2px dilation on Front/Back prevents bust depth from bleeding across armpits onto upper arms
-                        int maxRad = (views[v].name == "Front" || views[v].name == "Back") ? 2 : 3;
-                        views[v].buildDepthMax(maxRad);
-                        log << "  Depth calibrated (" << views[v].name << "): scale="
-                            << views[v].depthScale << ", bias=" << views[v].depthBias
-                            << " (n=" << dSamples.size() << ")\n";
-                    } else {
-                        log << "  Depth skipped (" << views[v].name << "): unstable scale=" << scale << "\n";
-                    }
-                } else {
-                    log << "  Depth skipped (" << views[v].name << "): low contrast dHi-dLo=" << (dHi - dLo) << "\n";
-                }
-            } else {
-                log << "  Depth skipped (" << views[v].name << "): too few samples (n=" << dSamples.size() << ")\n";
-            }
+            int maxRad = (views[v].name == "Front" || views[v].name == "Back") ? 2 : 3;
+            views[v].buildDepthMax(maxRad);
         }
 
-        // Smooth C1 Eikonal Depth Carving:
-        // 1) tanh-bounded gentle surface-curvature carving (preserves unit SDF slope, zero staircase cliffs)
-        // 2) C1 polynomial smooth-max (smax) dilated-max free-space occlusion carving (severs arm/bust/braid extrusions with zero non-manifold pinches)
         const float tol = 0.028f;
         const float freeSpaceTol = useCalibRef ? 0.042f : 0.055f;
         const float offsetMargin = std::max(0.0f, -cfg.sdfOffset);
@@ -3272,57 +3434,129 @@ int main(int argc, char** argv) {
         const float gentleCap = std::max(0.01f, 0.10f * depthCarveWeight);
         const float freeScale = (depthCarveWeight > 0.02f) ? 0.92f : 0.0f;
 
-        #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic)
-        #endif
-        for (int iz = 0; iz < N; ++iz) {
-            float wz = gridCoord(iz);
-            for (int iy = 0; iy < N; ++iy) {
-                float wy = gridCoord(iy);
-                for (int ix = 0; ix < N; ++ix) {
-                    size_t id = idx3(ix, iy, iz);
-                    if (sdf[id] > 0.08f) continue;
-                    Vec3 p(gridCoord(ix), wy, wz);
-                    float s = sdf[id];
-                    for (int v = 0; v < numViews; ++v) {
-                        if (views[v].skipped || views[v].depthScale <= 0.0f) continue;
-                        float u, vv, z;
-                        views[v].project(p, pxPerWorld, u, vv, z);
-                        float d2d = views[v].sampleSDFPx(u, vv);
-                        if (d2d > 0.5f) continue;
-                        float d01 = views[v].sampleDepth01(u, vv);
-                        // Gentle tanh-bounded surface-curvature carving (preserves smooth Eikonal gradient)
-                        float gx = views[v].sampleDepth01(u + 3.0f, vv) - views[v].sampleDepth01(u - 3.0f, vv);
-                        float gy = views[v].sampleDepth01(u, vv + 3.0f) - views[v].sampleDepth01(u, vv - 3.0f);
-                        float grad = std::sqrt(gx * gx + gy * gy);
-                        float gradW = 1.0f - smoothstep(0.05f, 0.16f, grad);
-                        float rimW = smoothstep(0.5f, -4.0f, d2d);
-                        float w = gradW * rimW;
-                        if (w > 1e-4f) {
-                            float zPred = views[v].depthScale * d01 + views[v].depthBias;
-                            float deltaZ = z - (zPred + tol);
-                            if (deltaZ > 0.0f) {
-                                // Smoothly bounded carve depth via tanh + unit-slope Eikonal plane via C1 smax
-                                float boundedShift = gentleCap * std::tanh((deltaZ * depthCarveWeight) / gentleCap) * w;
-                                float sPlane = s + boundedShift * 2.0f;
-                                if (deltaZ < sPlane) sPlane = deltaZ;
-                                s = smax(s, sPlane, smaxK);
-                            }
-                        }
-                        // Conservative free-space occlusion carving (scaled cleanly with depthCarveWeight & combined via C1 smax)
-                        if (freeScale > 1e-3f) {
-                            float dMax = views[v].sampleDepthMax01(u, vv);
-                            float zPredMax = views[v].depthScale * dMax + views[v].depthBias;
-                            float freeGap = z - (zPredMax + freeSpaceTol);
-                            if (freeGap > 0.0f) {
-                                float freePlane = (freeGap + offsetMargin) * freeScale;
-                                s = smax(s, freePlane, smaxK);
+        std::vector<float> hullSdf = sdf;
+
+        auto calibrateAllViewsFromSDF = [&](const std::vector<float>& refSdf, float binQ, int passNum) {
+            const bool allowPava = (activeViews <= 4);
+            for (int v = 0; v < numViews; ++v) {
+                if (views[v].skipped || !views[v].hasDepth) continue;
+                std::vector<float> dSamples, zSamples;
+                int stepPx = 4;
+                for (int py = views[v].y0 + 4; py <= views[v].y1 - 4; py += stepPx) {
+                    for (int px = views[v].x0 + 4; px <= views[v].x1 - 4; px += stepPx) {
+                        if (views[v].sdfPx[static_cast<size_t>(py) * qw + px] > -6.0f) continue;
+                        float wu = (float(px) - views[v].cx) * worldPerPx;
+                        float wv = (views[v].cy - float(py)) * worldPerPx;
+                        Vec3 base = views[v].right * wu + views[v].up * wv;
+                        for (float t = 0.95f; t >= -0.95f; t -= 0.01f) {
+                            Vec3 p = base + views[v].toward * t;
+                            int ix = std::clamp(int((p.x + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
+                            int iy = std::clamp(int((p.y + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
+                            int iz = std::clamp(int((p.z + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
+                            if (refSdf[idx3(ix, iy, iz)] <= 0.0f) {
+                                dSamples.push_back(views[v].sampleDepth01(float(px), float(py)));
+                                zSamples.push_back(t);
+                                break;
                             }
                         }
                     }
-                    sdf[id] = s;
+                }
+                if (allowPava && fitMonotoneDepthLUT(dSamples, zSamples, binQ, views[v])) {
+                    if (passNum == 2) {
+                        log << "  Depth PAVA calibrated (" << views[v].name << "): range=["
+                            << views[v].evalDepthZ(0.0f) << ", " << views[v].evalDepthZ(1.0f)
+                            << "], mid=" << views[v].evalDepthZ(0.5f) << " (n=" << dSamples.size() << ")\n";
+                    }
+                } else if (passNum == 1) {
+                    // Affine (P15, P95) calibration for 6-view hulls (where Top+Bottom already resolve silhouette depth)
+                    // or sparse-sample fallback
+                    if (dSamples.size() >= 400) {
+                        std::vector<float> ds = dSamples, zs = zSamples;
+                        float dLo = pctInPlace(ds, 0.15f), dHi = pctInPlace(ds, 0.95f);
+                        float zLo = pctInPlace(zs, 0.15f), zHi = pctInPlace(zs, 0.95f);
+                        if (dHi - dLo > 0.08f) {
+                            float scale = (zHi - zLo) / (dHi - dLo);
+                            if (scale > 0.05f && scale <= 2.4f) {
+                                views[v].hasDepthLUT = false;
+                                views[v].depthScale = scale;
+                                views[v].depthBias  = zHi - scale * dHi;
+                                log << "  Depth calibrated (" << views[v].name << "): scale="
+                                    << views[v].depthScale << ", bias=" << views[v].depthBias
+                                    << " (n=" << dSamples.size() << ")\n";
+                            }
+                        }
+                    }
                 }
             }
+        };
+
+        auto carveFromHull = [&](std::vector<float>& dstSdf) {
+            #ifdef _OPENMP
+            #pragma omp parallel for schedule(dynamic)
+            #endif
+            for (int iz = 0; iz < N; ++iz) {
+                float wz = gridCoord(iz);
+                for (int iy = 0; iy < N; ++iy) {
+                    float wy = gridCoord(iy);
+                    for (int ix = 0; ix < N; ++ix) {
+                        size_t id = idx3(ix, iy, iz);
+                        float s = hullSdf[id];
+                        if (s > 0.08f) { dstSdf[id] = s; continue; }
+                        Vec3 p(gridCoord(ix), wy, wz);
+                        for (int v = 0; v < numViews; ++v) {
+                            if (views[v].skipped || views[v].depthScale <= 0.0f) continue;
+                            float u, vv, z;
+                            views[v].project(p, pxPerWorld, u, vv, z);
+                            float d2d = views[v].sampleSDFPx(u, vv);
+                            if (d2d > 0.5f) continue;
+                            float d01 = views[v].sampleDepth01(u, vv);
+                            float gx = views[v].sampleDepth01(u + 3.0f, vv) - views[v].sampleDepth01(u - 3.0f, vv);
+                            float gy = views[v].sampleDepth01(u, vv + 3.0f) - views[v].sampleDepth01(u, vv - 3.0f);
+                            float grad = std::sqrt(gx * gx + gy * gy);
+                            float gradW = 1.0f - smoothstep(0.05f, 0.16f, grad);
+                            float rimW = smoothstep(0.5f, -4.0f, d2d);
+                            float w = gradW * rimW;
+                            // Use view's global calibrated depthScale (never collapse to 0 on flat PAVA plateaus)
+                            // so thin curved shells (like helmet cheek plates) never get over-carved.
+                            float viewTol = std::clamp(0.08f * views[v].depthScale, 0.010f, tol);
+                            float viewFreeTol = std::clamp(
+                                (useCalibRef ? 0.13f : 0.15f) * views[v].depthScale,
+                                0.018f,
+                                freeSpaceTol
+                            );
+                            if (w > 1e-4f) {
+                                float zPred = views[v].evalDepthZ(d01);
+                                float deltaZ = z - (zPred + viewTol);
+                                if (deltaZ > 0.0f) {
+                                    float boundedShift = gentleCap * std::tanh((deltaZ * depthCarveWeight) / gentleCap) * w;
+                                    float sPlane = s + boundedShift * 2.0f;
+                                    if (deltaZ < sPlane) sPlane = deltaZ;
+                                    s = smax(s, sPlane, smaxK);
+                                }
+                            }
+                            if (freeScale > 1e-3f) {
+                                float dMax = views[v].sampleDepthMax01(u, vv);
+                                float zPredMax = views[v].evalDepthZ(dMax);
+                                float freeGap = z - (zPredMax + viewFreeTol);
+                                if (freeGap > 0.0f) {
+                                    float freePlane = (freeGap + offsetMargin) * freeScale;
+                                    s = smax(s, freePlane, smaxK);
+                                }
+                            }
+                        }
+                        dstSdf[id] = s;
+                    }
+                }
+            }
+        };
+
+        // Pass 1: initial robust P40 PAVA fit (<=4-view) or affine (6-view) on Visual Hull + primary carve
+        calibrateAllViewsFromSDF(hullSdf, 0.40f, 1);
+        carveFromHull(sdf);
+        if (activeViews <= 4) {
+            // Pass 2: unbiased P50 PAVA re-fit on the carved SDF -> final clean carve from hullSdf
+            calibrateAllViewsFromSDF(sdf, 0.50f, 2);
+            carveFromHull(sdf);
         }
     }
 
@@ -3508,8 +3742,20 @@ int main(int argc, char** argv) {
         Vec3 nrmAcc = ng * 0.35f; // geometric anchor
         float nrmW = 0.35f;
 
+        struct VtxSample {
+            Vec3 col;
+            Vec3 wn;
+            float wC;
+            float wN;
+            bool hasN;
+        };
+        VtxSample vSamples[6];
+        int nVS = 0;
+        int bestVS = 0;
+        float bestVW = -1.0f;
+
         for (int v = 0; v < numViews; ++v) {
-            if (views[v].skipped) continue;
+            if (views[v].skipped || nVS >= 6) continue;
             float cosA = dot(ng, views[v].toward);
             if (cosA <= 0.05f) continue;
 
@@ -3532,19 +3778,57 @@ int main(int argc, char** argv) {
             float depthGate = views[v].evalDepthLayerGate(u, vv, z);
             if (depthGate <= 1e-4f) continue;
 
-            float wC = std::pow(cosA, 4.0f) * rimFactor * depthGate;
-            colAcc += views[v].albedo.sampleRGBBilinear(u + views[v].texOffU, vv + views[v].texOffV) * wC;
-            colW += wC;
+            float canon = (views[v].name == "Front" || views[v].name == "Back") ? 1.18f : 1.0f;
+            float ownGate = 1.0f;
+            bool hasN = false;
+            Vec3 wnSample(0, 0, 0);
+            float wNSample = 0.0f;
+            if (useNormal && views[v].hasNormal) {
+                Vec3 wn = views[v].sampleWorldNormal(u + views[v].texOffU, vv + views[v].texOffV);
+                float cosMatch = dot(wn, ng);
+                if (cosMatch > 0.0f) {
+                    float cosSelf = std::max(0.0f, dot(wn, views[v].toward));
+                    float maxOther = cosSelf;
+                    for (int k = 0; k < numViews; ++k) {
+                        if (!views[k].skipped) maxOther = std::max(maxOther, dot(wn, views[k].toward));
+                    }
+                    float ownRatio = cosSelf / std::max(maxOther, 1e-4f);
+                    float misproj = std::max(0.0f, cosA - cosSelf);
+                    if (ownRatio < 0.96f && misproj > 0.10f) {
+                        float pOwn = smoothstep(0.96f, 0.86f, ownRatio);
+                        float pMis = smoothstep(0.10f, 0.24f, misproj);
+                        ownGate = 1.0f - 0.995f * (pOwn * pMis);
+                    }
+                    hasN = true;
+                    wnSample = wn;
+                    wNSample = std::pow(cosA, 3.0f) * rimFactor * depthGate * canon * ownGate;
+                }
+            }
+            float wC = std::pow(cosA, 4.0f) * rimFactor * depthGate * canon * ownGate;
+            Vec3 cSample = views[v].albedo.sampleRGBBilinear(u + views[v].texOffU, vv + views[v].texOffV);
             if (d2d <= -5.0f && cosA > 0.22f && depthGate > 0.5f) {
                 isCleanSeed[idx] = 1;
             }
+            if (wC > bestVW) { bestVW = wC; bestVS = nVS; }
+            vSamples[nVS++] = {cSample, wnSample, wC, wNSample, hasN};
+        }
 
-            if (useNormal && views[v].hasNormal) {
-                float wN = std::pow(cosA, 3.0f) * rimFactor * depthGate;
-                Vec3 wn = views[v].sampleWorldNormal(u + views[v].texOffU, vv + views[v].texOffV);
-                if (dot(wn, ng) > 0.0f) {
-                    nrmAcc += wn * wN;
-                    nrmW += wN;
+        if (nVS > 0) {
+            const Vec3& cDom = vSamples[bestVS].col;
+            constexpr float inv2SigmaC2 = 1.0f / (2.0f * 0.14f * 0.14f);
+            for (int k = 0; k < nVS; ++k) {
+                float agree = 1.0f;
+                if (k != bestVS) {
+                    Vec3 dc = vSamples[k].col - cDom;
+                    agree = std::exp(-dot(dc, dc) * inv2SigmaC2);
+                }
+                float wcEff = vSamples[k].wC * agree;
+                colAcc += vSamples[k].col * wcEff;
+                colW += wcEff;
+                if (vSamples[k].hasN) {
+                    float wnEff = vSamples[k].wN * (0.25f + 0.75f * agree);
+                    nrmAcc += vSamples[k].wn * wnEff;
+                    nrmW += wnEff;
                 }
             }
         }
