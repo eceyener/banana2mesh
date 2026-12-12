@@ -258,6 +258,8 @@ struct OrthoView {
     // Bounding box in quadrant pixel coords
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     float cx = 0.0f, cy = 0.0f;
+    // Sub-pixel 2D seam alignment offsets applied strictly during texture/normal sampling
+    float texOffU = 0.0f, texOffV = 0.0f;
 
     // Right-handed orthographic camera basis in world space:
     //   right:  +u (image right)
@@ -530,6 +532,25 @@ struct OrthoView {
         Vec3 nc(rgb.x * 2.0f - 1.0f, rgb.y * 2.0f - 1.0f, std::max(0.05f, rgb.z * 2.0f - 1.0f));
         nc = normalize(nc);
         return normalize(right * nc.x + up * nc.y + toward * nc.z);
+    }
+
+    // Scale-invariant, saturation-aware two-sided depth-layer visibility gate in [0, 1].
+    // Rejects genuine multi-layer occlusion bleed (e.g. hip behind hand, gauntlet over waist potion)
+    // while exempting thin forward protrusions clamped near the P95 depth ceiling (d01 -> 1.0, e.g. helmet crests).
+    float evalDepthLayerGate(float u, float v, float z) const {
+        if (depthScale <= 0.0f) return 1.0f;
+        float d01 = sampleDepth01(u, v);
+        float zPred = depthScale * d01 + depthBias;
+        float tol = std::max(0.095f, 0.30f * depthScale);
+        float effGap = 0.0f;
+        if (z >= zPred) {
+            float clampEx = 1.0f - smoothstep(0.82f, 0.93f, d01);
+            effGap = (z - zPred) * clampEx;
+        } else {
+            effGap = zPred - z;
+        }
+        if (effGap >= tol) return 0.0f;
+        return smoothstep(tol, tol * 0.42f, effGap);
     }
 };
 
@@ -1428,6 +1449,382 @@ static void untangleMicroFolds(Mesh& m, int passes, std::ostream& log) {
     }
 }
 
+// Closed-Loop Iterative Normal-Tangent + Silhouette Mesh Alignment (Nehab / Screened-Poisson Deformation)
+// Iteratively re-projects the mesh into all active input cameras, re-samples target world normals from normal.png,
+// and solves the 3x3 block-Jacobi normal-tangent system min sum (n*_ij . (v_j - v_i))^2 + silhouette + tangential fairing.
+// Rounds 4-view boxy limbs/skull/cheeks into true 3D anatomy matching input normal.png without shrinkage!
+static void alignMeshToInputNormalsIterative(
+    Mesh& m,
+    std::vector<OrthoView>& views,
+    float pxPerWorld,
+    float sdfOffset,
+    int outerIters,
+    bool isLayeredPart,
+    std::ostream& log
+) {
+    if (outerIters <= 0 || m.pos.empty() || pxPerWorld <= 1.0f) return;
+    const size_t nv = m.pos.size();
+    const int numViews = static_cast<int>(views.size());
+    const float worldPerPx = 1.0f / pxPerWorld;
+    const float targetSdfPx = -sdfOffset * pxPerWorld;
+    const float zEps = 0.045f;
+
+    auto adj = buildVertexAdjacency(m);
+    const std::vector<Vec3> anchorPos = m.pos;
+    std::vector<Vec3> targetN(nv);
+    std::vector<float> confN(nv, 0.0f);
+    std::vector<Vec3> nextPos(nv);
+
+    // Precompute average edge length per vertex for safe displacement clamping
+    std::vector<float> avgEdgeLen(nv, worldPerPx * 2.0f);
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(static)
+    #endif
+    for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+        size_t idx = static_cast<size_t>(i);
+        const auto& nbrs = adj[idx];
+        if (!nbrs.empty()) {
+            float s = 0.0f;
+            for (uint32_t j : nbrs) s += length(m.pos[j] - m.pos[idx]);
+            avgEdgeLen[idx] = std::max(1e-5f, s / float(nbrs.size()));
+        }
+    }
+
+    const float lambdaNrm = 2.40f;
+    const float lambdaTan = 0.30f; // tangential-only smoothing (zero normal shrinkage!)
+    const float lambdaAnc = 0.14f; // gentle anchor to initial mesh
+    const float lambdaSil = 1.10f; // keeps contour locked to 2D silhouettes while rounding 45-deg corners
+    const float maxTotalDisp = isLayeredPart ? 0.018f : 0.032f;
+    const float omega = 0.65f;
+    const int innerJacobi = 8;
+
+    float errBeforeDeg = 0.0f;
+    float errAfterDeg = 0.0f;
+
+    auto sampleTargetsAndError = [&](float& outMeanDeg) {
+        computeVertexNormals(m);
+        for (int v = 0; v < numViews; ++v) {
+            if (views[v].skipped) continue;
+            rasterizeViewZBuffer(views[v], m, pxPerWorld);
+        }
+
+        double degSum = 0.0;
+        size_t degCnt = 0;
+
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic) reduction(+:degSum,degCnt)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            size_t idx = static_cast<size_t>(i);
+            const Vec3& p = m.pos[idx];
+            const Vec3& ng = m.nrm[idx];
+            Vec3 nAcc(0, 0, 0);
+            float wSum = 0.0f;
+
+            for (int v = 0; v < numViews; ++v) {
+                if (views[v].skipped || !views[v].hasNormal) continue;
+                float cosA = dot(ng, views[v].toward);
+                if (cosA <= 0.08f) continue;
+                float u, vv, z;
+                views[v].project(p, pxPerWorld, u, vv, z);
+                int qw = views[v].albedo.w, qh = views[v].albedo.h;
+                if (u < 1.5f || u >= float(qw - 2) || vv < 1.5f || vv >= float(qh - 2)) continue;
+                int ix = std::clamp(int(std::round(u)), 0, qw - 1);
+                int iy = std::clamp(int(std::round(vv)), 0, qh - 1);
+                if (z < views[v].meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps) continue;
+                float d2d = views[v].sampleSDFPx(u, vv);
+                if (d2d > 0.5f) continue;
+
+                float depthGate = views[v].evalDepthLayerGate(u, vv, z);
+                if (depthGate <= 1e-4f) continue;
+                float rimW = smoothstep(0.0f, -4.0f, d2d);
+                float w = std::pow(cosA, 2.5f) * (0.10f + 0.90f * rimW) * depthGate;
+                Vec3 wn = views[v].sampleWorldNormal(u, vv);
+                if (dot(wn, ng) > 0.15f) {
+                    nAcc += wn * w;
+                    wSum += w;
+                }
+            }
+
+            if (wSum > 1e-5f) {
+                Vec3 tn = normalize(nAcc * (1.0f / wSum));
+                // Reject extreme >65-deg normal outliers (noisy edge pixels)
+                float d = std::clamp(dot(ng, tn), -1.0f, 1.0f);
+                if (d > 0.42f) {
+                    targetN[idx] = tn;
+                    confN[idx] = std::min(1.0f, wSum);
+                    degSum += std::acos(d) * (180.0 / 3.14159265358979323846);
+                    ++degCnt;
+                } else {
+                    targetN[idx] = ng;
+                    confN[idx] = 0.0f;
+                }
+            } else {
+                targetN[idx] = ng;
+                confN[idx] = 0.0f;
+            }
+        }
+        outMeanDeg = (degCnt > 0) ? float(degSum / double(degCnt)) : 0.0f;
+
+        // Smoothly diffuse target normals across self-occluded regions (4 harmonic passes) so seams stay C1
+        std::vector<Vec3> tnTmp = targetN;
+        for (int s = 0; s < 4; ++s) {
+            #ifdef _OPENMP
+            #pragma omp parallel for schedule(static)
+            #endif
+            for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+                size_t idx = static_cast<size_t>(i);
+                if (confN[idx] > 0.2f || adj[idx].empty()) { tnTmp[idx] = targetN[idx]; continue; }
+                Vec3 acc = targetN[idx] * 0.5f;
+                for (uint32_t nb : adj[idx]) acc += targetN[nb];
+                tnTmp[idx] = normalize(acc);
+            }
+            targetN.swap(tnTmp);
+        }
+    };
+
+    for (int outer = 0; outer < outerIters; ++outer) {
+        float curErr = 0.0f;
+        sampleTargetsAndError(curErr);
+        if (outer == 0) errBeforeDeg = curErr;
+
+        // Pre-identify silhouette lock constraints once per outer iteration
+        std::vector<Vec3> silDir(nv, Vec3(0, 0, 0));
+        std::vector<float> silRhs(nv, 0.0f);
+        std::vector<float> silW(nv, 0.0f);
+
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            size_t idx = static_cast<size_t>(i);
+            const Vec3& p = m.pos[idx];
+            const Vec3& ng = m.nrm[idx];
+            for (int v = 0; v < numViews; ++v) {
+                if (views[v].skipped) continue;
+                float absCos = std::abs(dot(ng, views[v].toward));
+                if (absCos >= 0.26f) continue;
+                float u, vv, z;
+                views[v].project(p, pxPerWorld, u, vv, z);
+                int qw = views[v].albedo.w, qh = views[v].albedo.h;
+                if (u < 1.5f || u >= float(qw - 2) || vv < 1.5f || vv >= float(qh - 2)) continue;
+                int ix = std::clamp(int(std::round(u)), 0, qw - 1);
+                int iy = std::clamp(int(std::round(vv)), 0, qh - 1);
+                if (z < views[v].meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps) continue;
+                float rPx = views[v].sampleSDFPx(u, vv) - targetSdfPx;
+                if (std::abs(rPx) >= 3.0f) continue;
+                float gu = views[v].sampleSDFPx(u + 0.5f, vv) - views[v].sampleSDFPx(u - 0.5f, vv);
+                float gv = views[v].sampleSDFPx(u, vv + 0.5f) - views[v].sampleSDFPx(u, vv - 0.5f);
+                float gLen = std::sqrt(gu * gu + gv * gv);
+                if (gLen > 0.25f) {
+                    Vec3 g = (views[v].right * gu - views[v].up * gv) * (1.0f / gLen);
+                    float w = lambdaSil * smoothstep(0.26f, 0.05f, absCos);
+                    if (w > silW[idx]) {
+                        silDir[idx] = g;
+                        silRhs[idx] = dot(g, p) - rPx * worldPerPx;
+                        silW[idx] = w;
+                    }
+                }
+            }
+        }
+
+        // Inner damped 3x3 block-Jacobi iterations integrating edge-tangent orthogonality
+        for (int it = 0; it < innerJacobi; ++it) {
+            #ifdef _OPENMP
+            #pragma omp parallel for schedule(static)
+            #endif
+            for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+                size_t idx = static_cast<size_t>(i);
+                const auto& nbrs = adj[idx];
+                if (nbrs.empty()) { nextPos[idx] = m.pos[idx]; continue; }
+
+                const Vec3& pi = m.pos[idx];
+                const Vec3& ni = targetN[idx];
+                float ci = 0.25f + 0.75f * confN[idx];
+
+                float A[6] = {lambdaAnc, 0.0f, 0.0f, lambdaAnc, 0.0f, lambdaAnc};
+                Vec3 rhs = anchorPos[idx] * lambdaAnc;
+
+                // 1) Normal-tangent orthogonality: sum w_ij (n*_ij . (v_i - v_j))^2
+                Vec3 avgNbr(0, 0, 0);
+                for (uint32_t j : nbrs) {
+                    const Vec3& pj = m.pos[j];
+                    avgNbr += pj;
+                    Vec3 nij = normalize(ni + targetN[j]);
+                    float wij = lambdaNrm * ci * (0.25f + 0.75f * confN[j]) / float(nbrs.size());
+                    A[0] += wij * nij.x * nij.x;
+                    A[1] += wij * nij.x * nij.y;
+                    A[2] += wij * nij.x * nij.z;
+                    A[3] += wij * nij.y * nij.y;
+                    A[4] += wij * nij.y * nij.z;
+                    A[5] += wij * nij.z * nij.z;
+                    rhs  += nij * (wij * dot(nij, pj));
+                }
+                avgNbr = avgNbr * (1.0f / float(nbrs.size()));
+
+                // 2) Tangential-only uniformity regularization: P_tan = I - n*n^T (ZERO normal shrinkage!)
+                float pt00 = 1.0f - ni.x * ni.x;
+                float pt01 = -ni.x * ni.y;
+                float pt02 = -ni.x * ni.z;
+                float pt11 = 1.0f - ni.y * ni.y;
+                float pt12 = -ni.y * ni.z;
+                float pt22 = 1.0f - ni.z * ni.z;
+                A[0] += lambdaTan * pt00;
+                A[1] += lambdaTan * pt01;
+                A[2] += lambdaTan * pt02;
+                A[3] += lambdaTan * pt11;
+                A[4] += lambdaTan * pt12;
+                A[5] += lambdaTan * pt22;
+                Vec3 pTanAvg = avgNbr - ni * dot(ni, avgNbr);
+                rhs += pTanAvg * lambdaTan;
+
+                // 3) Silhouette lock constraint
+                if (silW[idx] > 1e-5f) {
+                    const Vec3& g = silDir[idx];
+                    float w = silW[idx];
+                    A[0] += w * g.x * g.x;
+                    A[1] += w * g.x * g.y;
+                    A[2] += w * g.x * g.z;
+                    A[3] += w * g.y * g.y;
+                    A[4] += w * g.y * g.z;
+                    A[5] += w * g.z * g.z;
+                    rhs  += g * (w * silRhs[idx]);
+                }
+
+                Vec3 solved = solveSPD3x3(A, rhs);
+                Vec3 cand = pi * (1.0f - omega) + solved * omega;
+
+                // Clamp per-step and cumulative displacement for guaranteed stability & manifold safety
+                Vec3 step = cand - pi;
+                float sl = length(step);
+                float maxStep = 0.25f * avgEdgeLen[idx];
+                if (sl > maxStep && sl > 1e-8f) cand = pi + step * (maxStep / sl);
+
+                Vec3 tot = cand - anchorPos[idx];
+                float tl = length(tot);
+                if (tl > maxTotalDisp && tl > 1e-8f) cand = anchorPos[idx] + tot * (maxTotalDisp / tl);
+
+                nextPos[idx] = cand;
+            }
+            m.pos.swap(nextPos);
+        }
+    }
+
+    sampleTargetsAndError(errAfterDeg);
+    log << "  Closed-loop normal-tangent alignment (" << outerIters << "x" << innerJacobi
+        << " iters): mean normal error " << errBeforeDeg << " deg -> " << errAfterDeg << " deg\n";
+}
+
+// Per-View Sub-Pixel 2D Albedo Seam Alignment:
+// Finds optimal tiny (du, dv) in [-3, +3] px on Right/Left/Back views minimizing cross-view RGB mismatch
+// against Front on 45-deg overlap zones, eliminating 1-3px double-edge texture ghosting before UV baking!
+static void alignViewTextureOffsets(
+    const Mesh& m,
+    std::vector<OrthoView>& views,
+    float pxPerWorld,
+    std::ostream& log
+) {
+    const int numViews = static_cast<int>(views.size());
+    if (numViews < 2 || m.pos.empty()) return;
+    int refView = -1;
+    for (int v = 0; v < numViews; ++v) {
+        if (!views[v].skipped) { refView = v; break; }
+    }
+    if (refView < 0) return;
+
+    const float zEps = 0.045f;
+    std::vector<uint8_t> aligned(numViews, 0);
+    aligned[refView] = 1;
+
+    struct OverlapSample {
+        float u, v;
+        Vec3 refCol;
+    };
+
+    for (int sweep = 0; sweep < 2; ++sweep) {
+        for (int v = 0; v < numViews; ++v) {
+            if (views[v].skipped || aligned[v]) continue;
+            std::vector<OverlapSample> samples;
+            samples.reserve(1024);
+
+            for (size_t i = 0; i < m.pos.size(); i += 2) {
+                const Vec3& p = m.pos[i];
+                const Vec3& ng = m.nrm[i];
+                if (dot(ng, views[v].toward) <= 0.25f) continue;
+
+                float uvx, uvy, zv;
+                views[v].project(p, pxPerWorld, uvx, uvy, zv);
+                int qw = views[v].albedo.w, qh = views[v].albedo.h;
+                if (uvx < 6.0f || uvx >= float(qw - 7) || uvy < 6.0f || uvy >= float(qh - 7)) continue;
+                int ix = std::clamp(int(std::round(uvx)), 0, qw - 1);
+                int iy = std::clamp(int(std::round(uvy)), 0, qh - 1);
+                if (zv < views[v].meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps) continue;
+                if (views[v].sampleSDFPx(uvx, uvy) > -5.0f) continue;
+                if (views[v].evalDepthLayerGate(uvx, uvy, zv) <= 0.25f) continue;
+
+                for (int r = 0; r < numViews; ++r) {
+                    if (!aligned[r] || views[r].skipped) continue;
+                    if (dot(ng, views[r].toward) <= 0.25f) continue;
+                    float urx, ury, zr;
+                    views[r].project(p, pxPerWorld, urx, ury, zr);
+                    int rqw = views[r].albedo.w, rqh = views[r].albedo.h;
+                    if (urx < 6.0f || urx >= float(rqw - 7) || ury < 6.0f || ury >= float(rqh - 7)) continue;
+                    int rix = std::clamp(int(std::round(urx)), 0, rqw - 1);
+                    int riy = std::clamp(int(std::round(ury)), 0, rqh - 1);
+                    if (zr < views[r].meshZBuf[static_cast<size_t>(riy) * rqw + rix] - zEps) continue;
+                    if (views[r].sampleSDFPx(urx, ury) > -5.0f) continue;
+                    if (views[r].evalDepthLayerGate(urx, ury, zr) <= 0.25f) continue;
+                    Vec3 cR = views[r].albedo.sampleRGBBilinear(urx + views[r].texOffU, ury + views[r].texOffV);
+                    samples.push_back({uvx, uvy, cR});
+                    break;
+                }
+                if (samples.size() >= 1500) break;
+            }
+
+            if (samples.size() < 80) continue;
+
+            auto evalLoss = [&](float du, float dv) -> double {
+                double err = 0.0;
+                for (const auto& s : samples) {
+                    Vec3 cV = views[v].albedo.sampleRGBBilinear(s.u + du, s.v + dv);
+                    float d = length(cV - s.refCol);
+                    err += (d <= 0.18f) ? double(d * d) : double(0.18f * (2.0f * d - 0.18f)); // Huber loss
+                }
+                // Mild zero-shift prior so flat regions never drift
+                return err / double(samples.size()) + 1e-4 * double(du * du + dv * dv);
+            };
+
+            float bestDu = 0.0f, bestDv = 0.0f;
+            double baseLoss = evalLoss(0.0f, 0.0f);
+            double bestLoss = baseLoss;
+
+            // Coarse 0.75px search in [-3.0, +3.0] px
+            for (float dv = -3.0f; dv <= 3.01f; dv += 0.75f) {
+                for (float du = -3.0f; du <= 3.01f; du += 0.75f) {
+                    double l = evalLoss(du, dv);
+                    if (l < bestLoss) { bestLoss = l; bestDu = du; bestDv = dv; }
+                }
+            }
+            // Fine 0.25px polish around coarse optimum
+            float cDu = bestDu, cDv = bestDv;
+            for (float dv = cDv - 0.75f; dv <= cDv + 0.76f; dv += 0.25f) {
+                for (float du = cDu - 0.75f; du <= cDu + 0.76f; du += 0.25f) {
+                    if (std::abs(du) > 3.25f || std::abs(dv) > 3.25f) continue;
+                    double l = evalLoss(du, dv);
+                    if (l < bestLoss) { bestLoss = l; bestDu = du; bestDv = dv; }
+                }
+            }
+
+            views[v].texOffU = bestDu;
+            views[v].texOffV = bestDv;
+            aligned[v] = 1;
+            log << "  Albedo seam aligned (" << views[v].name << "): shift=("
+                << bestDu << "px, " << bestDv << "px), loss " << baseLoss << " -> " << bestLoss
+                << " (n=" << samples.size() << ")\n";
+        }
+    }
+}
+
 // Harmonize per-view studio exposure/brightness against View 0 (Front) across overlapping 45-deg surfaces
 // Eliminates subtle vertical skin/cloth brightness seams between Front and Right/Left views.
 static void harmonizeViewExposure(
@@ -1470,10 +1867,7 @@ static void harmonizeViewExposure(
                 int iy = std::clamp(int(std::round(uvy)), 0, qh - 1);
                 if (zv < views[v].meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps) continue;
                 if (views[v].sampleSDFPx(uvx, uvy) > -4.0f) continue;
-                if (views[v].depthScale > 0.0f) {
-                    float zp = views[v].depthScale * views[v].sampleDepth01(uvx, uvy) + views[v].depthBias;
-                    if (std::abs(zv - zp) > 0.055f) continue;
-                }
+                if (views[v].evalDepthLayerGate(uvx, uvy, zv) <= 0.25f) continue;
 
                 // Look for an already-calibrated view that also cleanly sees vertex i
                 for (int r = 0; r < numViews; ++r) {
@@ -1488,10 +1882,7 @@ static void harmonizeViewExposure(
                     int riy = std::clamp(int(std::round(ury)), 0, rqh - 1);
                     if (zr < views[r].meshZBuf[static_cast<size_t>(riy) * rqw + rix] - zEps) continue;
                     if (views[r].sampleSDFPx(urx, ury) > -4.0f) continue;
-                    if (views[r].depthScale > 0.0f) {
-                        float zp = views[r].depthScale * views[r].sampleDepth01(urx, ury) + views[r].depthBias;
-                        if (std::abs(zr - zp) > 0.055f) continue;
-                    }
+                    if (views[r].evalDepthLayerGate(urx, ury, zr) <= 0.25f) continue;
 
                     Vec3 cV = views[v].albedo.sampleRGBBilinear(uvx, uvy);
                     Vec3 cR = views[r].albedo.sampleRGBBilinear(urx, ury);
@@ -1620,11 +2011,7 @@ static BakedAtlas bakeUVAtlasAndTextures(
                 int iy = std::clamp(int(std::round(vv)), 0, qh - 1);
                 if (z < vw.meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps) return false;
                 if (vw.sampleSDFPx(u, vv) > 2.0f) return false;
-                if (vw.depthScale > 0.0f) {
-                    float zPred = vw.depthScale * vw.sampleDepth01(u, vv) + vw.depthBias;
-                    // Symmetric two-sided depth check: rejects BOTH foreground-over-background AND background-behind-foreground (e.g. hip behind hand)
-                    if (std::abs(z - zPred) > 0.065f) return false;
-                }
+                if (vw.evalDepthLayerGate(u, vv, z) <= 0.05f) return false;
                 return true;
             };
             if (!pointOk(pc)) continue;
@@ -1868,22 +2255,16 @@ static BakedAtlas bakeUVAtlasAndTextures(
 
                         float rimW = smoothstep(0.0f, -5.0f, d2d);
                         float rimFactor = 0.05f + 0.95f * rimW;
-                        float depthGate = 1.0f;
-                        if (vw.depthScale > 0.0f) {
-                            float zPred = vw.depthScale * vw.sampleDepth01(pu, pv) + vw.depthBias;
-                            float absGap = std::abs(pz - zPred);
-                            if (absGap > 0.060f) continue;
-                            depthGate = smoothstep(0.060f, 0.022f, absGap);
-                            if (depthGate <= 1e-4f) continue;
-                        }
+                        float depthGate = vw.evalDepthLayerGate(pu, pv, pz);
+                        if (depthGate <= 1e-4f) continue;
 
                         float wC = std::pow(cosA, 3.0f) * rimFactor * depthGate;
-                        colAcc += vw.albedo.sampleRGBBilinear(pu, pv) * wC;
+                        colAcc += vw.albedo.sampleRGBBilinear(pu + vw.texOffU, pv + vw.texOffV) * wC;
                         colW += wC;
 
                         if (useNormal && vw.hasNormal) {
                             float wN = std::pow(cosA, 2.5f) * rimFactor * depthGate;
-                            Vec3 wn = vw.sampleWorldNormal(pu, pv);
+                            Vec3 wn = vw.sampleWorldNormal(pu + vw.texOffU, pv + vw.texOffV);
                             if (dot(wn, ng) > 0.0f) {
                                 nrmAcc += wn * wN;
                                 nrmW += wN;
@@ -2268,7 +2649,8 @@ struct Config {
     float relief = 0.005f;
     float sdfOffset = 0.0f;
     int refineIters = 4;
-    int adaptiveSubdiv = -1; // -1 = auto (1 with UV baking, 2 for vertex-color mode)
+    int normalAlignIters = 3; // Closed-loop iterative normal-tangent alignment outer passes (0 disables)
+    int adaptiveSubdiv = -1; // -1 = auto (0 with UV baking, 2 for vertex-color mode)
     int texSize = -1;        // -1 = auto (2048 for <=2K, 3072 for 4K/8K; 0 disables UV texture baking)
     bool noObj = false;
     bool jsonMode = false;
@@ -2291,6 +2673,7 @@ static void printUsage(std::ostream& os) {
        << "  --smooth <int>               Taubin smoothing iterations (default: 4)\n"
        << "  --relief <float>             Normal-guided micro-relief amplitude (default: 0.005; 0 disables)\n"
        << "  --refine-iters <int>         Gauss-Newton silhouette+MVS refinement iterations (default: 4; 0 disables)\n"
+       << "  --normal-align-iters <int>   Closed-loop normal-tangent alignment passes (default: 3; 0 disables)\n"
        << "  --adaptive-subdiv <int>      Adaptive high-gradient Red-Green subdivision passes (default: auto)\n"
        << "  --tex-size <int>             Baked UV albedo+normal atlas size (default: auto 2048/3072; 0 = vertex colors)\n"
        << "  --no-obj                     Skip writing .obj (write .glb only)\n"
@@ -2392,6 +2775,10 @@ static bool parseArgs(int argc, char** argv, Config& cfg, bool& showHelp) {
                 const char* v = needVal(i, arg);
                 if (!v) return false;
                 cfg.refineIters = std::stoi(v);
+            } else if (arg == "--normal-align-iters") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.normalAlignIters = std::stoi(v);
             } else if (arg == "--adaptive-subdiv") {
                 const char* v = needVal(i, arg);
                 if (!v) return false;
@@ -3080,25 +3467,30 @@ int main(int argc, char** argv) {
         adaptiveSubdivideHighGradient(mesh, views, pxPerWorld, resolvedSubdiv, log);
     }
 
-    // Step 4.7: Fine-Level Inverse Projection Polish, Base Clearance Re-Lock & Micro-Fold Untangling
+    // Step 4.7: Fine-Level Inverse Projection Polish, Closed-Loop Normal-Tangent Alignment, Base Clearance Re-Lock & Micro-Fold Untangling
     if (cfg.refineIters > 0 && mesh.pos.size() > preSubdivVerts) {
         refineMeshInverseLeastSquares(mesh, views, pxPerWorld, cfg.sdfOffset, 2, log, "Inverse LS fine");
+    }
+    if (useNormal && cfg.normalAlignIters > 0) {
+        alignMeshToInputNormalsIterative(mesh, views, pxPerWorld, cfg.sdfOffset, cfg.normalAlignIters, useCalibRef, log);
     }
     if (useCalibRef && !baseSdf.empty()) {
         renormalizeAgainstBaseSDF(mesh, baseSdf, N, 0.0050f, false, log);
     }
     untangleMicroFolds(mesh, 2, log);
 
-    // Step 5: Occlusion-Aware Multi-View Exposure Harmonization, Albedo Projection & Optional Normal Map Fusion
+    // Step 5: Occlusion-Aware Multi-View Exposure Harmonization, Sub-Pixel Seam Alignment, Albedo Projection & Normal Fusion
     for (int v = 0; v < numViews; ++v) {
         if (views[v].skipped) continue;
         rasterizeViewZBuffer(views[v], mesh, pxPerWorld);
     }
     harmonizeViewExposure(mesh, views, pxPerWorld, log);
+    alignViewTextureOffsets(mesh, views, pxPerWorld, log);
 
     size_t nv = mesh.pos.size();
     mesh.col.resize(nv, Vec3(0.5f, 0.5f, 0.5f));
     std::vector<uint8_t> hasValidCol(nv, 0);
+    std::vector<uint8_t> isCleanSeed(nv, 0);
     std::vector<Vec3> fusedNormals(nv);
 
     const float zEps = 0.045f; // visibility tolerance in world units
@@ -3137,28 +3529,19 @@ int main(int argc, char** argv) {
             float rimW = smoothstep(0.0f, -5.0f, d2d);
             float rimFactor = 0.05f + 0.95f * rimW;
 
-            // Symmetric two-sided depth-layer gate: rejects BOTH foreground-over-background AND background-behind-foreground
-            // (eliminates ghost hand/fingers bleeding onto outer hip/flank!)
-            float depthGate = 1.0f;
-            if (views[v].depthScale > 0.0f) {
-                float zPred = views[v].depthScale * views[v].sampleDepth01(u, vv) + views[v].depthBias;
-                float absGap = std::abs(z - zPred);
-                if (absGap > 0.060f) continue;
-                depthGate = smoothstep(0.060f, 0.022f, absGap);
-                if (depthGate <= 1e-4f) continue;
-            }
+            float depthGate = views[v].evalDepthLayerGate(u, vv, z);
+            if (depthGate <= 1e-4f) continue;
 
-            // Track whether this vertex has clean strictly-interior color (away from dark 2D ink outlines / warm rim AO)
             float wC = std::pow(cosA, 4.0f) * rimFactor * depthGate;
-            colAcc += views[v].albedo.sampleRGBBilinear(u, vv) * wC;
+            colAcc += views[v].albedo.sampleRGBBilinear(u + views[v].texOffU, vv + views[v].texOffV) * wC;
             colW += wC;
             if (d2d <= -5.0f && cosA > 0.22f && depthGate > 0.5f) {
-                hasValidCol[idx] = 1;
+                isCleanSeed[idx] = 1;
             }
 
             if (useNormal && views[v].hasNormal) {
                 float wN = std::pow(cosA, 3.0f) * rimFactor * depthGate;
-                Vec3 wn = views[v].sampleWorldNormal(u, vv);
+                Vec3 wn = views[v].sampleWorldNormal(u + views[v].texOffU, vv + views[v].texOffV);
                 if (dot(wn, ng) > 0.0f) {
                     nrmAcc += wn * wN;
                     nrmW += wN;
@@ -3168,6 +3551,7 @@ int main(int argc, char** argv) {
 
         if (colW > 1e-6f) {
             mesh.col[idx] = colAcc * (1.0f / colW);
+            hasValidCol[idx] = 1;
         }
 
         if (useNormal) {
@@ -3177,8 +3561,9 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Harmonic Mesh-Graph Inpainting for self-occluded vertices (e.g. thigh behind hand, skirt behind gauntlet):
-    // NEVER project an occluding foreground limb's texture onto the occluded body surface behind it!
+    // Harmonic Mesh-Graph Inpainting for truly occluded vertices (colW == 0, e.g. thigh behind hand):
+    // Preserves every directly sampled vertex (never blurs thin crests/blades) while preferentially seeding
+    // occluded regions from strictly-interior vertices (away from dark/warm rim halos).
     {
         size_t occludedCount = 0;
         for (size_t i = 0; i < nv; ++i) {
@@ -3192,7 +3577,6 @@ int main(int argc, char** argv) {
                 adj[b].push_back(a); adj[b].push_back(c);
                 adj[c].push_back(a); adj[c].push_back(b);
             }
-            // BFS wave initialization from valid boundary so every occluded region gets clean nearest-surface seed
             std::vector<uint8_t> filled = hasValidCol;
             std::vector<uint32_t> frontier;
             frontier.reserve(occludedCount);
@@ -3212,15 +3596,16 @@ int main(int argc, char** argv) {
                 nextFrontier.clear();
                 for (uint32_t u : frontier) {
                     Vec3 acc(0, 0, 0);
-                    int cnt = 0;
+                    float wSum = 0.0f;
                     for (uint32_t nb : adj[u]) {
                         if (filled[nb]) {
-                            acc += mesh.col[nb];
-                            ++cnt;
+                            float w = isCleanSeed[nb] ? 10.0f : (hasValidCol[nb] ? 0.15f : 1.0f);
+                            acc += mesh.col[nb] * w;
+                            wSum += w;
                         }
                     }
-                    if (cnt > 0) {
-                        mesh.col[u] = acc * (1.0f / float(cnt));
+                    if (wSum > 1e-6f) {
+                        mesh.col[u] = acc * (1.0f / wSum);
                     }
                 }
                 for (uint32_t u : frontier) filled[u] = 1;
@@ -3271,13 +3656,12 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Step 5.5: Frequency-Decomposed Edge-Aware Micro-Relief & Post-Relief Normal Re-Fusion
-    if (useNormal && cfg.relief > 0.0f) {
+    // Step 5.5: Frequency-Decomposed Micro-Relief (fallback when closed-loop normal alignment is disabled)
+    if (useNormal && cfg.relief > 0.0f && cfg.normalAlignIters <= 0) {
         applyFrequencyMicroRelief(mesh, mesh.nrm, fusedNormals, cfg.relief, 0.35f);
         untangleMicroFolds(mesh, 2, log);
         computeVertexNormals(mesh);
         if (resolvedTexSize > 0) {
-            // Re-rasterize Z-buffers on final relieved geometry for pixel-accurate UV texture baking
             for (int v = 0; v < numViews; ++v) {
                 if (views[v].skipped) continue;
                 rasterizeViewZBuffer(views[v], mesh, pxPerWorld);
