@@ -78,7 +78,7 @@ def build_depth_prompt(layout: str = "6view") -> str:
         "HIGH-CONTRAST FULL-RANGE DEPTH ENCODING (PER VIEW, ORTHOGRAPHIC CAMERA Z):\n"
         "- Maximize dynamic range across the full 8-bit grayscale spectrum inside each view's foreground silhouette:\n"
         "  * Closest foreground surface point to that view's camera: pure bright white RGB(255, 255, 255).\n"
-        "  * Mid-depth surfaces: clear linear tonal separation across RGB(190..110) so subtle relief (facial features, nose, eyes, clothing folds, armor plates, belt pouches, hair locks) has crisp tonal contrast.\n"
+        "  * Mid-depth surfaces: clear linear tonal separation across RGB(190..110) so subtle relief (facial features, nose, eyes, hands, thumbs, individual fingers, clothing folds, armor plates, belt pouches, hair locks) has crisp tonal contrast.\n"
         "  * Farthest visible foreground surface / receding rim edge: deep dark charcoal RGB(35, 35, 35) — NEVER flat washed-out light gray!\n"
         "  * Empty background outside silhouettes: pure solid black RGB(0, 0, 0).\n"
         "- Maintain physically consistent 3D depth across all views."

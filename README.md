@@ -63,9 +63,9 @@ uv run banana2mesh reconstruct --albedo output/knight_helmet/albedo.png \
 
 Build stylized characters without hair or clothing occlusion by generating separate **`base`**, **`hair`**, and **`outfit`** meshes via chroma-key mannequin alignment, baking per-part **2K/3K UV albedo + tangent-space normal maps**, and merging them into a single multi-node `.glb`:
 
-| Astral Knight (`ultra-4k`, 3K UV+Normal, $1.02) | Close-Up Details (`ultra-4k` Textured + Clay Normal Map) | Adventurer Girl (`standard`, 2K UV+Normal, $0.45) |
-| :---: | :---: | :---: |
-| ![4K Astral Knight](assets/anime_valkyrie_4k_preview.png) | ![4K Astral Knight Close-Ups](assets/anime_valkyrie_4k_closeups.png) | ![2K Adventurer Girl](assets/anime_character_3part_preview.png) |
+| Astral Knight (`ultra-4k`, $1.02) | Shrine Swordmaiden (`ultra-4k`, $1.02) | 5-Finger Glove Detail (`ultra-4k` Textured + Clay) | Adventurer Girl (`standard`, $0.45) |
+| :---: | :---: | :---: | :---: |
+| ![4K Astral Knight](assets/anime_valkyrie_4k_preview.png) | ![4K Shrine Swordmaiden](assets/anime_swordmaiden_4k_preview.png) | ![4K 5-Finger Hand Detail](assets/anime_swordmaiden_4k_hand.png) | ![2K Adventurer Girl](assets/anime_character_3part_preview.png) |
 
 ```bash
 uv run banana2mesh gen-character "stylized anime RPG adventurer girl" --preset standard

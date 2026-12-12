@@ -619,7 +619,7 @@ struct OrthoView {
             effGap = backRef - z;
         }
         if (z > zPred) {
-            float clampEx = 1.0f - smoothstep(0.82f, 0.93f, d01);
+            float clampEx = 1.0f - smoothstep(0.92f, 0.985f, d01);
             effGap = std::max(effGap, (z - zPred) * clampEx);
         }
         if (effGap >= tol) return 0.0f;
@@ -3547,7 +3547,7 @@ int main(int argc, char** argv) {
         auto fitMonotoneDepthLUT = [&](const std::vector<float>& dSamples, const std::vector<float>& zSamples,
                                        float binQuantile, OrthoView& vw) -> bool {
             if (dSamples.size() < 400) return false;
-            constexpr int K = 16;
+            constexpr int K = 24;
             std::vector<std::vector<float>> bins(K);
             for (size_t i = 0; i < dSamples.size(); ++i) {
                 int b = std::clamp(static_cast<int>(dSamples[i] * float(K)), 0, K - 1);
@@ -3558,7 +3558,7 @@ int main(int argc, char** argv) {
             bool ok[K];
             int validCount = 0;
             for (int b = 0; b < K; ++b) {
-                if (bins[b].size() >= 12) {
+                if (bins[b].size() >= 10) {
                     y[b] = pctInPlace(bins[b], binQuantile);
                     w[b] = static_cast<float>(bins[b].size());
                     ok[b] = true;
@@ -3622,14 +3622,15 @@ int main(int argc, char** argv) {
             if (span <= 0.05f || span > 2.4f) return false;
 
             // Resample bin centers (b + 0.5) / K onto uniform LUT grid d01 in [0, 1]
-            // On --calib-ref modular shells (e.g. hair with chroma-masked body), cap upward Visual Hull
-            // extrusion bias against the affine (P15, P95) line so rear braids/capes still carve cleanly.
+            // On --calib-ref modular shells (e.g. hair/outfit), cap upward Visual Hull extrusion bias
+            // against the unclipped (P15, P99.5) affine line so rear braids carve cleanly WITHOUT
+            // clipping extended A-pose hands/thumbs (top 5% depth) flat!
             float affScale = 0.0f, affBias = 0.0f;
             bool hasAffCap = false;
             if (useCalibRef) {
                 std::vector<float> ds = dSamples, zs = zSamples;
-                float dLo = pctInPlace(ds, 0.15f), dHi = pctInPlace(ds, 0.95f);
-                float zLo = pctInPlace(zs, 0.15f), zHi = pctInPlace(zs, 0.95f);
+                float dLo = pctInPlace(ds, 0.15f), dHi = pctInPlace(ds, 0.995f);
+                float zLo = pctInPlace(zs, 0.15f), zHi = pctInPlace(zs, 0.995f);
                 if (dHi - dLo > 0.08f) {
                     float sc = (zHi - zLo) / (dHi - dLo);
                     if (sc > 0.05f && sc <= 2.4f) {
@@ -3685,8 +3686,11 @@ int main(int argc, char** argv) {
                 }
             }
             if (!fgDepths.empty()) {
+                // Full-range [P5, P99.8] stretch excludes dark 2px anti-aliased silhouette edge pixels
+                // while preserving the top 5% foreground depth gradient (extended A-pose forearm -> wrist ->
+                // inward thumb -> outer fingertips in side views, and nose/chest relief in front view)!
                 float dP5  = pctInPlace(fgDepths, 0.05f);
-                float dP95 = pctInPlace(fgDepths, 0.95f);
+                float dP95 = pctInPlace(fgDepths, 0.998f);
                 float range = dP95 - dP5;
                 if (range > 0.03f) {
                     float invRange = 1.0f / range;
@@ -3697,11 +3701,15 @@ int main(int argc, char** argv) {
                         << dP5 << ", " << dP95 << "] -> [0, 1]\n";
                 }
             }
-            // Edge-preserving bilateral filter (rad=5, sigma=0.088) removes 8-bit forehead depth banding
-            // while preserving 0.25+ inter-finger depth cliffs (exp(-0.25^2 / 2*0.088^2) = 0.017);
-            // dual-radius max dilation: wide (rad=2..3) for texture gate & curved rims, tight (rad=1) for deep inter-finger cliffs!
-            views[v].bilateralFilterDepth(5, 0.088f);
-            int maxRad = (views[v].name == "Front" || views[v].name == "Back") ? 2 : 3;
+            // Per-view edge-preserving bilateral filter: smooth 8-bit cheek/face depth quantization on Front/Back
+            // (rad=6, sigma=0.11) while keeping side-view inter-finger cliffs & thumb slope crisp (rad=4, sigma=0.072)!
+            bool isFrontBack = (views[v].name == "Front" || views[v].name == "Back");
+            if (isFrontBack) {
+                views[v].bilateralFilterDepth(6, 0.11f);
+            } else {
+                views[v].bilateralFilterDepth(4, 0.072f);
+            }
+            int maxRad = isFrontBack ? 2 : 3;
             views[v].buildDepthMax(maxRad, 1);
         }
 
