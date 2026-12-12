@@ -324,6 +324,7 @@ def _cmd_reconstruct(args: argparse.Namespace) -> int:
         layout=args.layout,
         calib_ref=args.calib_ref,
         skip_views=args.skip_views,
+        tex_size=args.tex_size,
         json_output=True,
     )
     if args.json:
@@ -489,6 +490,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--grid", type=int, default=224, help="Voxel grid resolution (default: 224).")
     p_rec.add_argument("--depth-carve", type=float, default=0.35, help="Depth carving strength (default: 0.35).")
     p_rec.add_argument("--layout", choices=["auto", "4view", "6view"], default="auto", help="Grid layout.")
+    p_rec.add_argument("--tex-size", type=int, default=None, help="Baked UV albedo+normal atlas size (0 = vertex colors; default: auto 2048/3072).")
     p_rec.add_argument("--json", action="store_true", help="Emit strictly valid single-object JSON to stdout.")
     p_rec.set_defaults(func=_cmd_reconstruct)
 

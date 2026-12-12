@@ -5,7 +5,7 @@ description: Generate watertight 3D meshes (.glb / .obj) from text prompts or of
 
 # Banana2Mesh Agent Skill
 
-Use `banana2mesh` to synthesize 3D props, weapons, helmets, furniture, and hard-surface/stylized assets on any CPU-only machine. All CLI commands support `--json` for deterministic machine parsing.
+Use `banana2mesh` to synthesize watertight, UV-textured, tangent-space normal-mapped 3D props, weapons, helmets, furniture, and modular 3-part characters on any CPU-only machine. All CLI commands support `--json` for deterministic machine parsing.
 
 ## 1. Check Authentication First
 
@@ -65,7 +65,7 @@ Supported `--provider` values: `gemini`, `openrouter`, `omni-toolkit`.
 
 ## 5. Modular 3-Part Character Mode (`gen-character`)
 
-For stylized characters or avatars where hair and clothing would otherwise self-occlude in a single turnaround, use `gen-character`. It generates separate **`base`**, **`hair`**, and **`outfit`** meshes via chroma-key mannequin alignment (skipping the bottom view by default) and merges them into a single multi-node `.glb` (~3× preset cost):
+For stylized characters or avatars where hair and clothing would otherwise self-occlude in a single turnaround, use `gen-character`. It generates separate **`base`**, **`hair`**, and **`outfit`** meshes via chroma-key mannequin alignment (skipping `top,bottom` by default), bakes per-part 2K/3K UV albedo + tangent-space normal maps, and merges them into a single multi-node `.glb` (~3× preset cost):
 
 ```bash
 # Preview cost & per-part plan ($0)
@@ -94,12 +94,13 @@ banana2mesh reconstruct \
   --normal ./normal.png \
   --depth ./depth.png \
   --out ./output/recarved \
-  --grid 224 \
+  --grid 256 \
   --depth-carve 0.35 \
+  --tex-size 2048 \
   --json
 ```
 
-`--normal` and `--depth` are optional; omitting them performs pure visual-hull carving from `--albedo`.
+`--normal` and `--depth` are optional; omitting them performs pure visual-hull carving from `--albedo`. Pass `--tex-size 0` to export legacy per-vertex colors (`COLOR_0`) instead of baked UV `baseColorTexture` + `normalTexture`.
 
 ## 7. Launch the Minimal 3D Studio UI
 

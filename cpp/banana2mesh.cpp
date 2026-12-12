@@ -11,6 +11,8 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "third_party/stb_image.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "third_party/stb_image_write.h"
 
 #include <algorithm>
 #include <array>
@@ -476,11 +478,28 @@ struct OrthoView {
     }
 };
 
+struct Vec2 {
+    float x = 0.0f, y = 0.0f;
+};
+
+struct Vec4 {
+    float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
+};
+
 struct Mesh {
     std::vector<Vec3> pos;
     std::vector<Vec3> nrm;
     std::vector<Vec3> col;
+    std::vector<Vec2> uv;
+    std::vector<Vec4> tan;
     std::vector<uint32_t> idx; // 3 per triangle
+};
+
+struct BakedAtlas {
+    int size = 0;
+    std::vector<uint8_t> albedoPng;
+    std::vector<uint8_t> normalPng;
+    bool valid() const { return size > 0 && !albedoPng.empty(); }
 };
 
 static std::vector<std::vector<uint32_t>> buildVertexAdjacency(const Mesh& m) {
@@ -1198,10 +1217,600 @@ static bool writeOBJ(const std::string& path, const Mesh& m) {
     return true;
 }
 
-static bool writeGLB(const std::string& path, const Mesh& m) {
+static void untangleMicroFolds(Mesh& m, int passes, std::ostream& log) {
+    if (passes <= 0 || m.pos.empty()) return;
+    auto adj = buildVertexAdjacency(m);
+    size_t nv = m.pos.size();
+    std::vector<Vec3> nextPos(nv);
+    size_t totalFixed = 0;
+
+    for (int p = 0; p < passes; ++p) {
+        computeVertexNormals(m);
+        size_t fixedThis = 0;
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) reduction(+:fixedThis)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            size_t idx = static_cast<size_t>(i);
+            const auto& nbrs = adj[idx];
+            if (nbrs.size() < 3) { nextPos[idx] = m.pos[idx]; continue; }
+            Vec3 nAvg(0, 0, 0), pAvg(0, 0, 0);
+            for (uint32_t j : nbrs) {
+                nAvg += m.nrm[j];
+                pAvg += m.pos[j];
+            }
+            float nLen = length(nAvg);
+            if (nLen > 1e-6f) {
+                nAvg = nAvg * (1.0f / nLen);
+                if (dot(m.nrm[idx], nAvg) < 0.35f) {
+                    Vec3 centroid = pAvg * (1.0f / float(nbrs.size()));
+                    nextPos[idx] = m.pos[idx] * 0.35f + centroid * 0.65f;
+                    ++fixedThis;
+                    continue;
+                }
+            }
+            nextPos[idx] = m.pos[idx];
+        }
+        m.pos.swap(nextPos);
+        totalFixed += fixedThis;
+        if (fixedThis == 0) break;
+    }
+    if (totalFixed > 0) {
+        computeVertexNormals(m);
+        log << "  Micro-fold untangler: relaxed " << totalFixed << " pinched micro-vertices\n";
+    }
+}
+
+// Harmonize per-view studio exposure/brightness against View 0 (Front) across overlapping 45-deg surfaces
+// Eliminates subtle vertical skin/cloth brightness seams between Front and Right/Left views.
+static void harmonizeViewExposure(
+    const Mesh& m,
+    std::vector<OrthoView>& views,
+    float pxPerWorld,
+    std::ostream& log
+) {
+    const int numViews = static_cast<int>(views.size());
+    if (numViews < 2 || m.pos.empty()) return;
+    int refView = -1;
+    for (int v = 0; v < numViews; ++v) {
+        if (!views[v].skipped) { refView = v; break; }
+    }
+    if (refView < 0) return;
+
+    const float zEps = 0.045f;
+    std::vector<uint8_t> calibrated(numViews, 0);
+    std::vector<Vec3> gain(numViews, Vec3(1.0f, 1.0f, 1.0f));
+    calibrated[refView] = 1;
+
+    // 2 sweeps cover Front -> Right/Left -> Back
+    for (int sweep = 0; sweep < 2; ++sweep) {
+        for (int v = 0; v < numViews; ++v) {
+            if (views[v].skipped || calibrated[v]) continue;
+            double sumRef[3] = {0, 0, 0}, sumV[3] = {0, 0, 0};
+            size_t count = 0;
+
+            for (size_t i = 0; i < m.pos.size(); i += 2) {
+                const Vec3& p = m.pos[i];
+                const Vec3& ng = m.nrm[i];
+                float cosV = dot(ng, views[v].toward);
+                if (cosV <= 0.25f) continue;
+
+                float uvx, uvy, zv;
+                views[v].project(p, pxPerWorld, uvx, uvy, zv);
+                int qw = views[v].albedo.w, qh = views[v].albedo.h;
+                if (uvx < 4.0f || uvx >= float(qw - 5) || uvy < 4.0f || uvy >= float(qh - 5)) continue;
+                int ix = std::clamp(int(std::round(uvx)), 0, qw - 1);
+                int iy = std::clamp(int(std::round(uvy)), 0, qh - 1);
+                if (zv < views[v].meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps) continue;
+                if (views[v].sampleSDFPx(uvx, uvy) > -4.0f) continue;
+                if (views[v].depthScale > 0.0f) {
+                    float zp = views[v].depthScale * views[v].sampleDepth01(uvx, uvy) + views[v].depthBias;
+                    if (std::abs(zv - zp) > 0.055f) continue;
+                }
+
+                // Look for an already-calibrated view that also cleanly sees vertex i
+                for (int r = 0; r < numViews; ++r) {
+                    if (!calibrated[r] || views[r].skipped) continue;
+                    float cosR = dot(ng, views[r].toward);
+                    if (cosR <= 0.25f) continue;
+                    float urx, ury, zr;
+                    views[r].project(p, pxPerWorld, urx, ury, zr);
+                    int rqw = views[r].albedo.w, rqh = views[r].albedo.h;
+                    if (urx < 4.0f || urx >= float(rqw - 5) || ury < 4.0f || ury >= float(rqh - 5)) continue;
+                    int rix = std::clamp(int(std::round(urx)), 0, rqw - 1);
+                    int riy = std::clamp(int(std::round(ury)), 0, rqh - 1);
+                    if (zr < views[r].meshZBuf[static_cast<size_t>(riy) * rqw + rix] - zEps) continue;
+                    if (views[r].sampleSDFPx(urx, ury) > -4.0f) continue;
+                    if (views[r].depthScale > 0.0f) {
+                        float zp = views[r].depthScale * views[r].sampleDepth01(urx, ury) + views[r].depthBias;
+                        if (std::abs(zr - zp) > 0.055f) continue;
+                    }
+
+                    Vec3 cV = views[v].albedo.sampleRGBBilinear(uvx, uvy);
+                    Vec3 cR = views[r].albedo.sampleRGBBilinear(urx, ury);
+                    cR = {cR.x * gain[r].x, cR.y * gain[r].y, cR.z * gain[r].z};
+                    if (length(cV - cR) < 0.22f) {
+                        sumV[0] += cV.x; sumV[1] += cV.y; sumV[2] += cV.z;
+                        sumRef[0] += cR.x; sumRef[1] += cR.y; sumRef[2] += cR.z;
+                        ++count;
+                        break;
+                    }
+                }
+            }
+
+            if (count >= 120) {
+                float gx = (sumV[0] > 1e-3) ? std::clamp(float(sumRef[0] / sumV[0]), 0.86f, 1.16f) : 1.0f;
+                float gy = (sumV[1] > 1e-3) ? std::clamp(float(sumRef[1] / sumV[1]), 0.86f, 1.16f) : 1.0f;
+                float gz = (sumV[2] > 1e-3) ? std::clamp(float(sumRef[2] / sumV[2]), 0.86f, 1.16f) : 1.0f;
+                // Blend 75% toward matched exposure to preserve subtle natural shading
+                gain[v] = {1.0f + 0.75f * (gx - 1.0f), 1.0f + 0.75f * (gy - 1.0f), 1.0f + 0.75f * (gz - 1.0f)};
+                calibrated[v] = 1;
+                auto& d = views[v].albedo.data;
+                for (size_t k = 0; k < d.size(); k += 4) {
+                    d[k + 0] = static_cast<uint8_t>(std::clamp(int(std::round(d[k + 0] * gain[v].x)), 0, 255));
+                    d[k + 1] = static_cast<uint8_t>(std::clamp(int(std::round(d[k + 1] * gain[v].y)), 0, 255));
+                    d[k + 2] = static_cast<uint8_t>(std::clamp(int(std::round(d[k + 2] * gain[v].z)), 0, 255));
+                }
+                log << "  Exposure harmonized (" << views[v].name << "): gain=("
+                    << gain[v].x << "," << gain[v].y << "," << gain[v].z << ") n=" << count << "\n";
+            }
+        }
+    }
+}
+
+static void pngWriteCallback(void* ctx, void* data, int size) {
+    auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    out->insert(out->end(), bytes, bytes + size);
+}
+
+static void computeVertexTangents(Mesh& m) {
+    size_t nv = m.pos.size();
+    std::vector<Vec3> tan1(nv, Vec3(0, 0, 0));
+    std::vector<Vec3> tan2(nv, Vec3(0, 0, 0));
+    for (size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+        uint32_t i0 = m.idx[t], i1 = m.idx[t + 1], i2 = m.idx[t + 2];
+        const Vec3& p0 = m.pos[i0]; const Vec3& p1 = m.pos[i1]; const Vec3& p2 = m.pos[i2];
+        const Vec2& w0 = m.uv[i0];  const Vec2& w1 = m.uv[i1];  const Vec2& w2 = m.uv[i2];
+        Vec3 e1 = p1 - p0, e2 = p2 - p0;
+        float x1 = w1.x - w0.x, x2 = w2.x - w0.x;
+        float y1 = w1.y - w0.y, y2 = w2.y - w0.y;
+        float denom = x1 * y2 - x2 * y1;
+        if (std::abs(denom) < 1e-10f) continue;
+        float r = 1.0f / denom;
+        Vec3 sdir = (e1 * y2 - e2 * y1) * r;
+        Vec3 tdir = (e2 * x1 - e1 * x2) * r;
+        tan1[i0] += sdir; tan1[i1] += sdir; tan1[i2] += sdir;
+        tan2[i0] += tdir; tan2[i1] += tdir; tan2[i2] += tdir;
+    }
+    m.tan.resize(nv);
+    for (size_t i = 0; i < nv; ++i) {
+        const Vec3& n = m.nrm[i];
+        Vec3 t = tan1[i] - n * dot(n, tan1[i]);
+        float tl = length(t);
+        if (tl < 1e-6f) {
+            Vec3 ref = (std::abs(n.y) < 0.9f) ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
+            t = normalize(cross(ref, n));
+            m.tan[i] = {t.x, t.y, t.z, 1.0f};
+        } else {
+            t = t * (1.0f / tl);
+            float w = (dot(cross(n, t), tan2[i]) < 0.0f) ? -1.0f : 1.0f;
+            m.tan[i] = {t.x, t.y, t.z, w};
+        }
+    }
+}
+
+// Bake seam-free 2K/3K glTF 2.0 UV Texture Atlas (baseColorTexture) + Tangent-Space Normal Map (normalTexture)
+static BakedAtlas bakeUVAtlasAndTextures(
+    Mesh& mesh,
+    const std::vector<OrthoView>& views,
+    float pxPerWorld,
+    bool useNormal,
+    int texSize,
+    std::ostream& log
+) {
+    BakedAtlas out;
+    if (texSize < 256 || mesh.pos.empty() || mesh.idx.empty()) return out;
+
+    const int numViews = static_cast<int>(views.size());
+    const size_t nTris = mesh.idx.size() / 3;
+    const float zEps = 0.032f;
+
+    // 1) Assign each triangle to its cleanest non-occluded orthographic view chart (-1 = occluded/grazing)
+    std::vector<int> triChart(nTris, -1);
+    std::vector<int> activeList;
+    for (int v = 0; v < numViews; ++v) {
+        if (!views[v].skipped) activeList.push_back(v);
+    }
+    if (activeList.empty()) return out;
+
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic)
+    #endif
+    for (int64_t t = 0; t < static_cast<int64_t>(nTris); ++t) {
+        uint32_t i0 = mesh.idx[t * 3 + 0];
+        uint32_t i1 = mesh.idx[t * 3 + 1];
+        uint32_t i2 = mesh.idx[t * 3 + 2];
+        const Vec3& p0 = mesh.pos[i0];
+        const Vec3& p1 = mesh.pos[i1];
+        const Vec3& p2 = mesh.pos[i2];
+        Vec3 fn = normalize(cross(p1 - p0, p2 - p0));
+        Vec3 pc = (p0 + p1 + p2) * (1.0f / 3.0f);
+
+        int bestV = -1;
+        float bestScore = 0.14f;
+        for (int v : activeList) {
+            const OrthoView& vw = views[v];
+            float cosF = dot(fn, vw.toward);
+            if (cosF <= 0.14f) continue;
+
+            int qw = vw.albedo.w, qh = vw.albedo.h;
+            auto pointOk = [&](const Vec3& pt) -> bool {
+                float u, vv, z;
+                vw.project(pt, pxPerWorld, u, vv, z);
+                if (u < 1.0f || u >= float(qw - 2) || vv < 1.0f || vv >= float(qh - 2)) return false;
+                int ix = std::clamp(int(std::round(u)), 0, qw - 1);
+                int iy = std::clamp(int(std::round(vv)), 0, qh - 1);
+                if (z < vw.meshZBuf[static_cast<size_t>(iy) * qw + ix] - zEps) return false;
+                if (vw.sampleSDFPx(u, vv) > 2.0f) return false;
+                if (vw.depthScale > 0.0f) {
+                    float zPred = vw.depthScale * vw.sampleDepth01(u, vv) + vw.depthBias;
+                    if (z - zPred > 0.065f) return false;
+                }
+                return true;
+            };
+            if (!pointOk(pc)) continue;
+            int vOk = int(pointOk(p0)) + int(pointOk(p1)) + int(pointOk(p2));
+            if (vOk < 2) continue;
+
+            float bonus = (vw.name == "Front" || vw.name == "Back") ? 0.02f : 0.0f;
+            if (cosF + bonus > bestScore) {
+                bestScore = cosF + bonus;
+                bestV = v;
+            }
+        }
+        triChart[t] = bestV;
+    }
+
+    // 2) Compute tight per-view UV bounding boxes for assigned triangles
+    std::vector<float> uMin(numViews, 1e9f), uMax(numViews, -1e9f), vMin(numViews, 1e9f), vMax(numViews, -1e9f);
+    std::vector<size_t> chartTriCount(numViews, 0);
+    size_t unmappedTris = 0;
+    for (size_t t = 0; t < nTris; ++t) {
+        int c = triChart[t];
+        if (c < 0) { ++unmappedTris; continue; }
+        ++chartTriCount[c];
+        for (int k = 0; k < 3; ++k) {
+            float u, vv, z;
+            views[c].project(mesh.pos[mesh.idx[t * 3 + k]], pxPerWorld, u, vv, z);
+            uMin[c] = std::min(uMin[c], u); uMax[c] = std::max(uMax[c], u);
+            vMin[c] = std::min(vMin[c], vv); vMax[c] = std::max(vMax[c], vv);
+        }
+    }
+
+    // Collect views that actually received triangles
+    std::vector<int> usedViews;
+    for (int v : activeList) {
+        if (chartTriCount[v] > 0) usedViews.push_back(v);
+    }
+
+    // Atlas layout: top band = 2x2 (if <=4 active views) or 3x2 (if 5-6 active views); bottom band = packed strip for occluded tris
+    const int W = texSize;
+    const int H = texSize;
+    const int stripH = (unmappedTris > 0) ? std::max(256, H / 4) : 0;
+    const int mainH = H - stripH;
+    const int gridCols = (usedViews.size() <= 4) ? 2 : 3;
+    const int gridRows = (usedViews.size() <= 2) ? 1 : 2;
+    const float tileW = float(W) / float(gridCols);
+    const float tileH = float(mainH) / float(gridRows);
+    const float padPx = 8.0f;
+
+    struct ChartXform {
+        float ox = 0, oy = 0, scale = 1.0f, u0 = 0, v0 = 0;
+    };
+    std::vector<ChartXform> xform(numViews);
+    for (size_t idx = 0; idx < usedViews.size(); ++idx) {
+        int v = usedViews[idx];
+        int gx = static_cast<int>(idx) % gridCols;
+        int gy = static_cast<int>(idx) / gridCols;
+        float rx0 = gx * tileW + padPx;
+        float ry0 = gy * tileH + padPx;
+        float rw = std::max(16.0f, tileW - 2.0f * padPx);
+        float rh = std::max(16.0f, tileH - 2.0f * padPx);
+        float spanU = std::max(1.0f, uMax[v] - uMin[v]);
+        float spanV = std::max(1.0f, vMax[v] - vMin[v]);
+        float sc = std::min(rw / spanU, rh / spanV);
+        float ox = rx0 + 0.5f * (rw - spanU * sc);
+        float oy = ry0 + 0.5f * (rh - spanV * sc);
+        xform[v] = {ox, oy, sc, uMin[v], vMin[v]};
+    }
+
+    // 3) Split mesh cleanly at UV chart seams (standard glTF 2.0) and assign UVs
+    Mesh uvMesh;
+    uvMesh.pos.reserve(mesh.pos.size() + mesh.pos.size() / 5 + unmappedTris * 3);
+    uvMesh.nrm.reserve(uvMesh.pos.capacity());
+    uvMesh.col.reserve(uvMesh.pos.capacity());
+    uvMesh.uv.reserve(uvMesh.pos.capacity());
+    uvMesh.idx.reserve(mesh.idx.size());
+
+    std::unordered_map<uint64_t, uint32_t> seamMap;
+    seamMap.reserve(mesh.pos.size() * 2);
+
+    // Bottom packed strip cell sizing for unmapped (occluded/grazing) triangles
+    int cellPx = 8;
+    int stripCols = std::max(1, (W - 8) / cellPx);
+    if (unmappedTris > 0 && stripH > 8) {
+        double areaPerTri = double(W - 8) * double(stripH - 8) / double(unmappedTris);
+        cellPx = std::clamp(int(std::floor(std::sqrt(areaPerTri * 2.0))), 3, 16);
+        stripCols = std::max(1, (W - 8) / cellPx);
+        int stripRows = std::max(1, (stripH - 8) / cellPx);
+        while (size_t(stripCols) * size_t(stripRows) * 2 < unmappedTris && cellPx > 2) {
+            --cellPx;
+            stripCols = std::max(1, (W - 8) / cellPx);
+            stripRows = std::max(1, (stripH - 8) / cellPx);
+        }
+    }
+    size_t packedSlot = 0;
+    const float invW = 1.0f / float(W);
+    const float invH = 1.0f / float(H);
+
+    for (size_t t = 0; t < nTris; ++t) {
+        int c = triChart[t];
+        uint32_t orig[3] = {mesh.idx[t * 3 + 0], mesh.idx[t * 3 + 1], mesh.idx[t * 3 + 2]};
+        if (c >= 0) {
+            const ChartXform& xf = xform[c];
+            for (int k = 0; k < 3; ++k) {
+                uint32_t ov = orig[k];
+                uint64_t key = (static_cast<uint64_t>(ov) << 8) | static_cast<uint64_t>(c);
+                auto it = seamMap.find(key);
+                if (it != seamMap.end()) {
+                    uvMesh.idx.push_back(it->second);
+                } else {
+                    float u, vv, z;
+                    views[c].project(mesh.pos[ov], pxPerWorld, u, vv, z);
+                    float au = (xf.ox + (u - xf.u0) * xf.scale) * invW;
+                    float av = (xf.oy + (vv - xf.v0) * xf.scale) * invH;
+                    uint32_t nvIdx = static_cast<uint32_t>(uvMesh.pos.size());
+                    uvMesh.pos.push_back(mesh.pos[ov]);
+                    uvMesh.nrm.push_back(mesh.nrm[ov]);
+                    uvMesh.col.push_back(mesh.col[ov]);
+                    uvMesh.uv.push_back({std::clamp(au, 0.0f, 1.0f), std::clamp(av, 0.0f, 1.0f)});
+                    seamMap.emplace(key, nvIdx);
+                    uvMesh.idx.push_back(nvIdx);
+                }
+            }
+        } else {
+            // Pack occluded/grazing triangle into a dedicated right-triangle half-cell in the bottom strip
+            size_t cellIdx = packedSlot / 2;
+            bool upper = (packedSlot % 2) == 0;
+            ++packedSlot;
+            int cx = static_cast<int>(cellIdx % static_cast<size_t>(stripCols));
+            int cy = static_cast<int>(cellIdx / static_cast<size_t>(stripCols));
+            float x0 = 4.0f + cx * float(cellPx);
+            float y0 = float(mainH) + 4.0f + cy * float(cellPx);
+            if (y0 + float(cellPx) > float(H - 2)) {
+                y0 = float(H - 2 - cellPx);
+                x0 = 4.0f + float((packedSlot * 7) % std::max(1, W - 8 - cellPx));
+            }
+            float pad = (cellPx >= 5) ? 0.85f : 0.35f;
+            float ax, ay, bx, by, gx, gy;
+            if (upper) {
+                ax = x0 + pad; ay = y0 + pad;
+                bx = x0 + float(cellPx) - pad; by = y0 + pad;
+                gx = x0 + pad; gy = y0 + float(cellPx) - pad;
+            } else {
+                ax = x0 + float(cellPx) - pad; ay = y0 + float(cellPx) - pad;
+                bx = x0 + pad; by = y0 + float(cellPx) - pad;
+                gx = x0 + float(cellPx) - pad; gy = y0 + pad;
+            }
+            Vec2 uvs[3] = {
+                {std::clamp(ax * invW, 0.0f, 1.0f), std::clamp(ay * invH, 0.0f, 1.0f)},
+                {std::clamp(bx * invW, 0.0f, 1.0f), std::clamp(by * invH, 0.0f, 1.0f)},
+                {std::clamp(gx * invW, 0.0f, 1.0f), std::clamp(gy * invH, 0.0f, 1.0f)}
+            };
+            for (int k = 0; k < 3; ++k) {
+                uint32_t ov = orig[k];
+                uint32_t nvIdx = static_cast<uint32_t>(uvMesh.pos.size());
+                uvMesh.pos.push_back(mesh.pos[ov]);
+                uvMesh.nrm.push_back(mesh.nrm[ov]);
+                uvMesh.col.push_back(mesh.col[ov]);
+                uvMesh.uv.push_back(uvs[k]);
+                uvMesh.idx.push_back(nvIdx);
+            }
+        }
+    }
+
+    // Compute exact MikkTSpace-compatible glTF 2.0 tangents on the UV-split mesh
+    computeVertexTangents(uvMesh);
+
+    // 4) Rasterize every triangle into W x H Albedo + Tangent-Space Normal Map (multi-view blended per texel!)
+    std::vector<uint8_t> albRGB(static_cast<size_t>(W) * H * 3, 128);
+    std::vector<uint8_t> nrmRGB(static_cast<size_t>(W) * H * 3, 0);
+    for (size_t i = 0; i < static_cast<size_t>(W) * H; ++i) {
+        nrmRGB[i * 3 + 0] = 128;
+        nrmRGB[i * 3 + 1] = 128;
+        nrmRGB[i * 3 + 2] = 255;
+    }
+    std::vector<uint8_t> covered(static_cast<size_t>(W) * H, 0);
+
+    const float zVisEps = 0.045f;
+    const size_t nUvTris = uvMesh.idx.size() / 3;
+
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic, 128)
+    #endif
+    for (int64_t t = 0; t < static_cast<int64_t>(nUvTris); ++t) {
+        uint32_t i0 = uvMesh.idx[t * 3 + 0];
+        uint32_t i1 = uvMesh.idx[t * 3 + 1];
+        uint32_t i2 = uvMesh.idx[t * 3 + 2];
+
+        float u0 = uvMesh.uv[i0].x * float(W), v0 = uvMesh.uv[i0].y * float(H);
+        float u1 = uvMesh.uv[i1].x * float(W), v1 = uvMesh.uv[i1].y * float(H);
+        float u2 = uvMesh.uv[i2].x * float(W), v2 = uvMesh.uv[i2].y * float(H);
+
+        int minX = std::max(0, static_cast<int>(std::floor(std::min({u0, u1, u2}))));
+        int maxX = std::min(W - 1, static_cast<int>(std::ceil(std::max({u0, u1, u2}))));
+        int minY = std::max(0, static_cast<int>(std::floor(std::min({v0, v1, v2}))));
+        int maxY = std::min(H - 1, static_cast<int>(std::ceil(std::max({v0, v1, v2}))));
+
+        float denom = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2);
+        if (std::abs(denom) < 1e-6f) continue;
+        float invDenom = 1.0f / denom;
+
+        const Vec3& p0 = uvMesh.pos[i0]; const Vec3& p1 = uvMesh.pos[i1]; const Vec3& p2 = uvMesh.pos[i2];
+        const Vec3& n0 = uvMesh.nrm[i0]; const Vec3& n1 = uvMesh.nrm[i1]; const Vec3& n2 = uvMesh.nrm[i2];
+        const Vec3& c0 = uvMesh.col[i0]; const Vec3& c1 = uvMesh.col[i1]; const Vec3& c2 = uvMesh.col[i2];
+        const Vec4& t0 = uvMesh.tan[i0]; const Vec4& t1 = uvMesh.tan[i1]; const Vec4& t2 = uvMesh.tan[i2];
+
+        for (int py = minY; py <= maxY; ++py) {
+            for (int px = minX; px <= maxX; ++px) {
+                float fx = px + 0.5f, fy = py + 0.5f;
+                float w0 = ((v1 - v2) * (fx - u2) + (u2 - u1) * (fy - v2)) * invDenom;
+                float w1 = ((v2 - v0) * (fx - u2) + (u0 - u2) * (fy - v2)) * invDenom;
+                float w2 = 1.0f - w0 - w1;
+                if (w0 < -0.02f || w1 < -0.02f || w2 < -0.02f) continue;
+
+                // Clamp slight edge-padding barycentrics inside triangle
+                float cw0 = std::max(0.0f, w0), cw1 = std::max(0.0f, w1), cw2 = std::max(0.0f, w2);
+                float csum = cw0 + cw1 + cw2;
+                if (csum > 1e-6f) { cw0 /= csum; cw1 /= csum; cw2 /= csum; }
+
+                Vec3 p  = p0 * cw0 + p1 * cw1 + p2 * cw2;
+                Vec3 ng = normalize(n0 * cw0 + n1 * cw1 + n2 * cw2);
+
+                Vec3 colAcc(0, 0, 0);
+                float colW = 0.0f;
+                Vec3 nrmAcc = ng * 0.25f;
+                float nrmW = 0.25f;
+
+                if (triChart[t] >= 0) {
+                    for (int v : activeList) {
+                        const OrthoView& vw = views[v];
+                        float cosA = dot(ng, vw.toward);
+                        if (cosA <= 0.06f) continue;
+                        float pu, pv, pz;
+                        vw.project(p, pxPerWorld, pu, pv, pz);
+                        int qw = vw.albedo.w, qh = vw.albedo.h;
+                        if (pu < 0.0f || pu >= float(qw - 1) || pv < 0.0f || pv >= float(qh - 1)) continue;
+                        int ix = std::clamp(int(std::round(pu)), 0, qw - 1);
+                        int iy = std::clamp(int(std::round(pv)), 0, qh - 1);
+                        if (pz < vw.meshZBuf[static_cast<size_t>(iy) * qw + ix] - zVisEps) continue;
+                        float d2d = vw.sampleSDFPx(pu, pv);
+                        if (d2d > 0.5f) continue;
+
+                        float rimW = smoothstep(0.0f, -5.0f, d2d);
+                        float rimFactor = 0.05f + 0.95f * rimW;
+                        float depthGate = 1.0f;
+                        if (vw.depthScale > 0.0f) {
+                            float zPred = vw.depthScale * vw.sampleDepth01(pu, pv) + vw.depthBias;
+                            float frontGap = pz - zPred;
+                            if (frontGap > 0.055f) continue;
+                            depthGate = smoothstep(0.055f, 0.022f, frontGap) * smoothstep(0.16f, 0.06f, std::abs(frontGap));
+                            if (depthGate <= 1e-4f) continue;
+                        }
+
+                        float wC = std::pow(cosA, 3.0f) * rimFactor * depthGate;
+                        colAcc += vw.albedo.sampleRGBBilinear(pu, pv) * wC;
+                        colW += wC;
+
+                        if (useNormal && vw.hasNormal) {
+                            float wN = std::pow(cosA, 2.5f) * rimFactor * depthGate;
+                            Vec3 wn = vw.sampleWorldNormal(pu, pv);
+                            if (dot(wn, ng) > 0.0f) {
+                                nrmAcc += wn * wN;
+                                nrmW += wN;
+                            }
+                        }
+                    }
+                }
+
+                Vec3 finalCol = (colW > 1e-6f) ? (colAcc * (1.0f / colW)) : (c0 * cw0 + c1 * cw1 + c2 * cw2);
+                size_t pidx = static_cast<size_t>(py) * W + px;
+                albRGB[pidx * 3 + 0] = static_cast<uint8_t>(std::clamp(int(std::round(finalCol.x * 255.0f)), 0, 255));
+                albRGB[pidx * 3 + 1] = static_cast<uint8_t>(std::clamp(int(std::round(finalCol.y * 255.0f)), 0, 255));
+                albRGB[pidx * 3 + 2] = static_cast<uint8_t>(std::clamp(int(std::round(finalCol.z * 255.0f)), 0, 255));
+
+                if (useNormal) {
+                    Vec3 worldN = normalize(nrmAcc * (1.0f / std::max(nrmW, 1e-6f)));
+                    Vec3 tg = {t0.x * cw0 + t1.x * cw1 + t2.x * cw2,
+                               t0.y * cw0 + t1.y * cw1 + t2.y * cw2,
+                               t0.z * cw0 + t1.z * cw1 + t2.z * cw2};
+                    tg = tg - ng * dot(ng, tg);
+                    float tgl = length(tg);
+                    if (tgl > 1e-6f) {
+                        tg = tg * (1.0f / tgl);
+                        float tw = (t0.w * cw0 + t1.w * cw1 + t2.w * cw2) >= 0.0f ? 1.0f : -1.0f;
+                        Vec3 bg = cross(ng, tg) * tw;
+                        Vec3 tn = normalize(Vec3(dot(worldN, tg), dot(worldN, bg), std::max(0.10f, dot(worldN, ng))));
+                        nrmRGB[pidx * 3 + 0] = static_cast<uint8_t>(std::clamp(int(std::round((tn.x * 0.5f + 0.5f) * 255.0f)), 0, 255));
+                        nrmRGB[pidx * 3 + 1] = static_cast<uint8_t>(std::clamp(int(std::round((tn.y * 0.5f + 0.5f) * 255.0f)), 0, 255));
+                        nrmRGB[pidx * 3 + 2] = static_cast<uint8_t>(std::clamp(int(std::round((tn.z * 0.5f + 0.5f) * 255.0f)), 0, 255));
+                    }
+                }
+                covered[pidx] = 1;
+            }
+        }
+    }
+
+    // 5) 6-pixel BFS gutter edge-dilation on both baked atlases so mipmaps & bilinear filtering never bleed black seams
+    {
+        std::vector<int8_t> dist(static_cast<size_t>(W) * H, -1);
+        std::vector<int> q;
+        q.reserve(static_cast<size_t>(W) * H / 2);
+        for (size_t i = 0; i < covered.size(); ++i) {
+            if (covered[i]) { dist[i] = 0; q.push_back(static_cast<int>(i)); }
+        }
+        const int dx4[4] = {-1, 1, 0, 0};
+        const int dy4[4] = {0, 0, -1, 1};
+        for (size_t head = 0; head < q.size(); ++head) {
+            int cur = q[head];
+            int8_t d = dist[cur];
+            if (d >= 6) continue;
+            int cx = cur % W, cy = cur / W;
+            for (int k = 0; k < 4; ++k) {
+                int nx = cx + dx4[k], ny = cy + dy4[k];
+                if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+                size_t ni = static_cast<size_t>(ny) * W + nx;
+                if (dist[ni] >= 0) continue;
+                dist[ni] = static_cast<int8_t>(d + 1);
+                albRGB[ni * 3 + 0] = albRGB[cur * 3 + 0];
+                albRGB[ni * 3 + 1] = albRGB[cur * 3 + 1];
+                albRGB[ni * 3 + 2] = albRGB[cur * 3 + 2];
+                if (useNormal) {
+                    nrmRGB[ni * 3 + 0] = nrmRGB[cur * 3 + 0];
+                    nrmRGB[ni * 3 + 1] = nrmRGB[cur * 3 + 1];
+                    nrmRGB[ni * 3 + 2] = nrmRGB[cur * 3 + 2];
+                }
+                q.push_back(static_cast<int>(ni));
+            }
+        }
+    }
+
+    // 6) Encode PNGs directly to memory (zero temp files)
+    out.size = W;
+    stbi_write_png_compression_level = 6;
+    stbi_write_png_to_func(pngWriteCallback, &out.albedoPng, W, H, 3, albRGB.data(), W * 3);
+    if (useNormal) {
+        stbi_write_png_to_func(pngWriteCallback, &out.normalPng, W, H, 3, nrmRGB.data(), W * 3);
+    }
+
+    log << "  UV Atlas baked (" << W << "x" << H << "): " << usedViews.size() << " view charts, "
+        << unmappedTris << "/" << nTris << " occluded/grazing tris packed, "
+        << "albedoPNG=" << (out.albedoPng.size() / 1024) << "KB";
+    if (!out.normalPng.empty()) log << ", normalPNG=" << (out.normalPng.size() / 1024) << "KB";
+    log << ", seamVerts=" << uvMesh.pos.size() << "\n";
+
+    mesh = std::move(uvMesh);
+    return out;
+}
+
+static bool writeGLB(const std::string& path, const Mesh& m, const BakedAtlas* atlas = nullptr) {
     size_t nv = m.pos.size();
     size_t ni = m.idx.size();
     if (nv == 0 || ni == 0) return false;
+
+    const bool hasTex = (atlas != nullptr && atlas->valid() && m.uv.size() == nv);
+    const bool hasNormalTex = (hasTex && !atlas->normalPng.empty() && m.tan.size() == nv);
 
     Vec3 pmin(1e9f, 1e9f, 1e9f), pmax(-1e9f, -1e9f, -1e9f);
     for (const auto& p : m.pos) {
@@ -1209,54 +1818,125 @@ static bool writeGLB(const std::string& path, const Mesh& m) {
         pmax.x = std::max(pmax.x, p.x); pmax.y = std::max(pmax.y, p.y); pmax.z = std::max(pmax.z, p.z);
     }
 
-    // Build binary buffer: POS (vec3f) | NRM (vec3f) | COL (vec3f linear) | IDX (uint32)
+    std::vector<uint8_t> bin;
+    auto appendAligned = [&](const void* src, size_t nbytes) -> size_t {
+        while (bin.size() % 4 != 0) bin.push_back(0);
+        size_t off = bin.size();
+        const auto* ptr = static_cast<const uint8_t*>(src);
+        bin.insert(bin.end(), ptr, ptr + nbytes);
+        while (bin.size() % 4 != 0) bin.push_back(0);
+        return off;
+    };
+
     size_t posBytes = nv * 3 * sizeof(float);
     size_t nrmBytes = nv * 3 * sizeof(float);
-    size_t colBytes = nv * 3 * sizeof(float);
     size_t idxBytes = ni * sizeof(uint32_t);
-
-    size_t posOff = 0;
-    size_t nrmOff = posOff + posBytes;
-    size_t colOff = nrmOff + nrmBytes;
-    size_t idxOff = colOff + colBytes;
-    size_t binLen = idxOff + idxBytes;
-    size_t binPad = (4 - (binLen % 4)) % 4;
-    std::vector<uint8_t> bin(binLen + binPad, 0);
-
-    std::memcpy(bin.data() + posOff, m.pos.data(), posBytes);
-    std::memcpy(bin.data() + nrmOff, m.nrm.data(), nrmBytes);
-    // glTF COLOR_0 expects linear RGB (convert sRGB -> linear)
-    std::vector<Vec3> linCol(nv);
-    auto srgbToLin = [](float c) -> float {
-        return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.2f);
-    };
-    for (size_t i = 0; i < nv; ++i) {
-        linCol[i] = {srgbToLin(m.col[i].x), srgbToLin(m.col[i].y), srgbToLin(m.col[i].z)};
-    }
-    std::memcpy(bin.data() + colOff, linCol.data(), colBytes);
-    std::memcpy(bin.data() + idxOff, m.idx.data(), idxBytes);
+    size_t posOff = appendAligned(m.pos.data(), posBytes);
+    size_t nrmOff = appendAligned(m.nrm.data(), nrmBytes);
 
     std::ostringstream js;
-    js << "{"
-       << "\"asset\":{\"version\":\"2.0\",\"generator\":\"banana2mesh\"},"
-       << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
-       << "\"nodes\":[{\"mesh\":0,\"name\":\"banana2mesh_asset\"}],"
-       << "\"materials\":[{\"name\":\"mat_default\",\"pbrMetallicRoughness\":{\"metallicFactor\":0.15,\"roughnessFactor\":0.55}}],"
-       << "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"COLOR_0\":2},\"indices\":3,\"material\":0}]}],"
-       << "\"buffers\":[{\"byteLength\":" << binLen << "}],"
-       << "\"bufferViews\":["
-       << "{\"buffer\":0,\"byteOffset\":" << posOff << ",\"byteLength\":" << posBytes << ",\"target\":34962},"
-       << "{\"buffer\":0,\"byteOffset\":" << nrmOff << ",\"byteLength\":" << nrmBytes << ",\"target\":34962},"
-       << "{\"buffer\":0,\"byteOffset\":" << colOff << ",\"byteLength\":" << colBytes << ",\"target\":34962},"
-       << "{\"buffer\":0,\"byteOffset\":" << idxOff << ",\"byteLength\":" << idxBytes << ",\"target\":34963}"
-       << "],"
-       << "\"accessors\":["
-       << "{\"bufferView\":0,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\",\"min\":["
-       << pmin.x << "," << pmin.y << "," << pmin.z << "],\"max\":[" << pmax.x << "," << pmax.y << "," << pmax.z << "]},"
-       << "{\"bufferView\":1,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\"},"
-       << "{\"bufferView\":2,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\"},"
-       << "{\"bufferView\":3,\"componentType\":5125,\"count\":" << ni << ",\"type\":\"SCALAR\"}"
-       << "]}";
+    if (hasTex) {
+        size_t uvBytes = nv * 2 * sizeof(float);
+        size_t uvOff = appendAligned(m.uv.data(), uvBytes);
+        size_t tanBytes = hasNormalTex ? (nv * 4 * sizeof(float)) : 0;
+        size_t tanOff = hasNormalTex ? appendAligned(m.tan.data(), tanBytes) : 0;
+        size_t idxOff = appendAligned(m.idx.data(), idxBytes);
+        size_t albPngOff = appendAligned(atlas->albedoPng.data(), atlas->albedoPng.size());
+        size_t nrmPngOff = hasNormalTex ? appendAligned(atlas->normalPng.data(), atlas->normalPng.size()) : 0;
+        size_t binLen = bin.size();
+
+        int bvIdx = 0;
+        int bvPos = bvIdx++, bvNrm = bvIdx++, bvUv = bvIdx++;
+        int bvTan = hasNormalTex ? bvIdx++ : -1;
+        int bvInd = bvIdx++;
+        int bvAlbImg = bvIdx++;
+        int bvNrmImg = hasNormalTex ? bvIdx++ : -1;
+
+        int accIdx = 0;
+        int accPos = accIdx++, accNrm = accIdx++, accUv = accIdx++;
+        int accTan = hasNormalTex ? accIdx++ : -1;
+        int accInd = accIdx++;
+
+        js << "{"
+           << "\"asset\":{\"version\":\"2.0\",\"generator\":\"banana2mesh\"},"
+           << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+           << "\"nodes\":[{\"mesh\":0,\"name\":\"banana2mesh_asset\"}],"
+           << "\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":33071,\"wrapT\":33071}],"
+           << "\"images\":["
+           << "{\"bufferView\":" << bvAlbImg << ",\"mimeType\":\"image/png\"}";
+        if (hasNormalTex) {
+            js << ",{\"bufferView\":" << bvNrmImg << ",\"mimeType\":\"image/png\"}";
+        }
+        js << "],\"textures\":[{\"sampler\":0,\"source\":0}";
+        if (hasNormalTex) {
+            js << ",{\"sampler\":0,\"source\":1}";
+        }
+        js << "],\"materials\":[{\"name\":\"mat_default\",\"pbrMetallicRoughness\":{"
+           << "\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0.08,\"roughnessFactor\":0.55}";
+        if (hasNormalTex) {
+            js << ",\"normalTexture\":{\"index\":1,\"scale\":1.0}";
+        }
+        js << "}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":" << accPos
+           << ",\"NORMAL\":" << accNrm << ",\"TEXCOORD_0\":" << accUv;
+        if (hasNormalTex) js << ",\"TANGENT\":" << accTan;
+        js << "},\"indices\":" << accInd << ",\"material\":0}]}],"
+           << "\"buffers\":[{\"byteLength\":" << binLen << "}],"
+           << "\"bufferViews\":["
+           << "{\"buffer\":0,\"byteOffset\":" << posOff << ",\"byteLength\":" << posBytes << ",\"target\":34962},"
+           << "{\"buffer\":0,\"byteOffset\":" << nrmOff << ",\"byteLength\":" << nrmBytes << ",\"target\":34962},"
+           << "{\"buffer\":0,\"byteOffset\":" << uvOff << ",\"byteLength\":" << uvBytes << ",\"target\":34962},";
+        if (hasNormalTex) {
+            js << "{\"buffer\":0,\"byteOffset\":" << tanOff << ",\"byteLength\":" << tanBytes << ",\"target\":34962},";
+        }
+        js << "{\"buffer\":0,\"byteOffset\":" << idxOff << ",\"byteLength\":" << idxBytes << ",\"target\":34963},"
+           << "{\"buffer\":0,\"byteOffset\":" << albPngOff << ",\"byteLength\":" << atlas->albedoPng.size() << "}";
+        if (hasNormalTex) {
+            js << ",{\"buffer\":0,\"byteOffset\":" << nrmPngOff << ",\"byteLength\":" << atlas->normalPng.size() << "}";
+        }
+        js << "],\"accessors\":["
+           << "{\"bufferView\":" << bvPos << ",\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\",\"min\":["
+           << pmin.x << "," << pmin.y << "," << pmin.z << "],\"max\":[" << pmax.x << "," << pmax.y << "," << pmax.z << "]},"
+           << "{\"bufferView\":" << bvNrm << ",\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\"},"
+           << "{\"bufferView\":" << bvUv << ",\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC2\"},";
+        if (hasNormalTex) {
+            js << "{\"bufferView\":" << bvTan << ",\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC4\"},";
+        }
+        js << "{\"bufferView\":" << bvInd << ",\"componentType\":5125,\"count\":" << ni << ",\"type\":\"SCALAR\"}"
+           << "]}";
+    } else {
+        size_t colBytes = nv * 3 * sizeof(float);
+        std::vector<Vec3> linCol(nv);
+        auto srgbToLin = [](float c) -> float {
+            return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.2f);
+        };
+        for (size_t i = 0; i < nv; ++i) {
+            linCol[i] = {srgbToLin(m.col[i].x), srgbToLin(m.col[i].y), srgbToLin(m.col[i].z)};
+        }
+        size_t colOff = appendAligned(linCol.data(), colBytes);
+        size_t idxOff = appendAligned(m.idx.data(), idxBytes);
+        size_t binLen = bin.size();
+
+        js << "{"
+           << "\"asset\":{\"version\":\"2.0\",\"generator\":\"banana2mesh\"},"
+           << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+           << "\"nodes\":[{\"mesh\":0,\"name\":\"banana2mesh_asset\"}],"
+           << "\"materials\":[{\"name\":\"mat_default\",\"pbrMetallicRoughness\":{\"metallicFactor\":0.15,\"roughnessFactor\":0.55}}],"
+           << "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"COLOR_0\":2},\"indices\":3,\"material\":0}]}],"
+           << "\"buffers\":[{\"byteLength\":" << binLen << "}],"
+           << "\"bufferViews\":["
+           << "{\"buffer\":0,\"byteOffset\":" << posOff << ",\"byteLength\":" << posBytes << ",\"target\":34962},"
+           << "{\"buffer\":0,\"byteOffset\":" << nrmOff << ",\"byteLength\":" << nrmBytes << ",\"target\":34962},"
+           << "{\"buffer\":0,\"byteOffset\":" << colOff << ",\"byteLength\":" << colBytes << ",\"target\":34962},"
+           << "{\"buffer\":0,\"byteOffset\":" << idxOff << ",\"byteLength\":" << idxBytes << ",\"target\":34963}"
+           << "],"
+           << "\"accessors\":["
+           << "{\"bufferView\":0,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\",\"min\":["
+           << pmin.x << "," << pmin.y << "," << pmin.z << "],\"max\":[" << pmax.x << "," << pmax.y << "," << pmax.z << "]},"
+           << "{\"bufferView\":1,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\"},"
+           << "{\"bufferView\":2,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\"},"
+           << "{\"bufferView\":3,\"componentType\":5125,\"count\":" << ni << ",\"type\":\"SCALAR\"}"
+           << "]}";
+    }
 
     std::string jsonStr = js.str();
     while (jsonStr.size() % 4 != 0) jsonStr.push_back(' ');
@@ -1420,7 +2100,8 @@ struct Config {
     float relief = 0.005f;
     float sdfOffset = 0.0f;
     int refineIters = 4;
-    int adaptiveSubdiv = 2;
+    int adaptiveSubdiv = -1; // -1 = auto (1 with UV baking, 2 for vertex-color mode)
+    int texSize = -1;        // -1 = auto (2048 for <=2K, 3072 for 4K/8K; 0 disables UV texture baking)
     bool noObj = false;
     bool jsonMode = false;
 };
@@ -1442,7 +2123,8 @@ static void printUsage(std::ostream& os) {
        << "  --smooth <int>               Taubin smoothing iterations (default: 4)\n"
        << "  --relief <float>             Normal-guided micro-relief amplitude (default: 0.005; 0 disables)\n"
        << "  --refine-iters <int>         Gauss-Newton silhouette+MVS refinement iterations (default: 4; 0 disables)\n"
-       << "  --adaptive-subdiv <int>      Adaptive high-gradient Red-Green subdivision passes (default: 2; 0 disables)\n"
+       << "  --adaptive-subdiv <int>      Adaptive high-gradient Red-Green subdivision passes (default: auto)\n"
+       << "  --tex-size <int>             Baked UV albedo+normal atlas size (default: auto 2048/3072; 0 = vertex colors)\n"
        << "  --no-obj                     Skip writing .obj (write .glb only)\n"
        << "  --json                       Print single JSON summary to stdout (logs to stderr)\n"
        << "  -h, --help                   Show this help message\n\n"
@@ -1546,6 +2228,10 @@ static bool parseArgs(int argc, char** argv, Config& cfg, bool& showHelp) {
                 const char* v = needVal(i, arg);
                 if (!v) return false;
                 cfg.adaptiveSubdiv = std::stoi(v);
+            } else if (arg == "--tex-size") {
+                const char* v = needVal(i, arg);
+                if (!v) return false;
+                cfg.texSize = std::stoi(v);
             } else if (arg == "--no-obj") {
                 cfg.noObj = true;
             } else if (arg == "--json") {
@@ -2076,22 +2762,30 @@ int main(int argc, char** argv) {
         refineMeshInverseLeastSquares(mesh, views, pxPerWorld, cfg.sdfOffset, cfg.refineIters, log, "Inverse LS coarse");
     }
 
+    // Resolve auto texture atlas size and adaptive subdivision count
+    // With baked UV textures + normal maps, Surface Nets + Gauss-Newton already provides game-ready LOD0 topology (~50k tris/part);
+    // adaptive subdivision activates automatically in vertex-color mode (--tex-size 0) or when explicitly requested.
+    const int resolvedTexSize = (cfg.texSize >= 0) ? cfg.texSize : ((qw >= 1100 || qh >= 1100) ? 3072 : 2048);
+    const int resolvedSubdiv  = (cfg.adaptiveSubdiv >= 0) ? cfg.adaptiveSubdiv : ((resolvedTexSize > 0) ? 0 : 2);
+
     // Step 4.5: Watertight Adaptive Red-Green Subdivision on High-Gradient Detail (Face/Eyes/Gloves/Laces)
     size_t preSubdivVerts = mesh.pos.size();
-    if (cfg.adaptiveSubdiv > 0) {
-        adaptiveSubdivideHighGradient(mesh, views, pxPerWorld, cfg.adaptiveSubdiv, log);
+    if (resolvedSubdiv > 0) {
+        adaptiveSubdivideHighGradient(mesh, views, pxPerWorld, resolvedSubdiv, log);
     }
 
-    // Step 4.7: Fine-Level Inverse Projection Polish on Newly Subdivided Edges
+    // Step 4.7: Fine-Level Inverse Projection Polish & Micro-Fold Untangling
     if (cfg.refineIters > 0 && mesh.pos.size() > preSubdivVerts) {
         refineMeshInverseLeastSquares(mesh, views, pxPerWorld, cfg.sdfOffset, 2, log, "Inverse LS fine");
     }
+    untangleMicroFolds(mesh, 2, log);
 
-    // Step 5: Occlusion-Aware Multi-View Albedo Projection & Optional Normal Map Fusion
+    // Step 5: Occlusion-Aware Multi-View Exposure Harmonization, Albedo Projection & Optional Normal Map Fusion
     for (int v = 0; v < numViews; ++v) {
         if (views[v].skipped) continue;
         rasterizeViewZBuffer(views[v], mesh, pxPerWorld);
     }
+    harmonizeViewExposure(mesh, views, pxPerWorld, log);
 
     size_t nv = mesh.pos.size();
     mesh.col.resize(nv, Vec3(0.5f, 0.5f, 0.5f));
@@ -2269,7 +2963,24 @@ int main(int argc, char** argv) {
     // Step 5.5: Frequency-Decomposed Edge-Aware Micro-Relief & Post-Relief Normal Re-Fusion
     if (useNormal && cfg.relief > 0.0f) {
         applyFrequencyMicroRelief(mesh, mesh.nrm, fusedNormals, cfg.relief, 0.35f);
+        untangleMicroFolds(mesh, 2, log);
         computeVertexNormals(mesh);
+        if (resolvedTexSize > 0) {
+            // Re-rasterize Z-buffers on final relieved geometry for pixel-accurate UV texture baking
+            for (int v = 0; v < numViews; ++v) {
+                if (views[v].skipped) continue;
+                rasterizeViewZBuffer(views[v], mesh, pxPerWorld);
+            }
+        }
+    }
+
+    // Step 5.8: Optional Native glTF 2.0 UV Texture Atlas + Tangent-Space Normal Map Baking
+    BakedAtlas bakedAtlas;
+    if (resolvedTexSize > 0) {
+        // Keep pure geometric normals on the mesh vertices when baking tangent-space normal maps
+        // (micro-normals live in normalTexture so lighting isn't double-applied!)
+        bakedAtlas = bakeUVAtlasAndTextures(mesh, views, pxPerWorld, useNormal, resolvedTexSize, log);
+    } else if (useNormal && cfg.relief > 0.0f) {
         #ifdef _OPENMP
         #pragma omp parallel for schedule(static)
         #endif
@@ -2298,7 +3009,7 @@ int main(int argc, char** argv) {
         }
         log << "Wrote OBJ: " << objPath << "\n";
     }
-    if (!writeGLB(glbPath, mesh)) {
+    if (!writeGLB(glbPath, mesh, bakedAtlas.valid() ? &bakedAtlas : nullptr)) {
         std::cerr << "Failed to write GLB: " << glbPath << "\n";
         return 1;
     }

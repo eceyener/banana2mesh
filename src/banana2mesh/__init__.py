@@ -1,7 +1,7 @@
 """Banana2Mesh: Multi-view orthographic generation + deterministic C++20 3D mesh reconstruction."""
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from banana2mesh.presets import DEFAULT_PRESET, PRESETS, Preset, get_preset
 from banana2mesh.providers import get_provider, list_providers

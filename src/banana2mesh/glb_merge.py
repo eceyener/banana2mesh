@@ -79,6 +79,9 @@ def merge_glbs(
     merged_bin = bytearray()
     merged_buffer_views: List[Dict[str, Any]] = []
     merged_accessors: List[Dict[str, Any]] = []
+    merged_samplers: List[Dict[str, Any]] = []
+    merged_images: List[Dict[str, Any]] = []
+    merged_textures: List[Dict[str, Any]] = []
     merged_materials: List[Dict[str, Any]] = []
     merged_meshes: List[Dict[str, Any]] = []
     merged_nodes: List[Dict[str, Any]] = []
@@ -135,13 +138,42 @@ def merge_glbs(
                     sp["values"]["bufferView"] = int(sp["values"]["bufferView"]) + bv_offset
             merged_accessors.append(nacc)
 
-        # Remap materials (give each part its own named material for independent editing)
+        # Remap samplers, images, and textures (preserving embedded PNG UV albedo & normal maps!)
+        smp_offset = len(merged_samplers)
+        for smp in src_json.get("samplers") or []:
+            merged_samplers.append(copy.deepcopy(smp))
+
+        img_offset = len(merged_images)
+        for img in src_json.get("images") or []:
+            nimg = copy.deepcopy(img)
+            if "bufferView" in nimg:
+                nimg["bufferView"] = int(nimg["bufferView"]) + bv_offset
+            merged_images.append(nimg)
+
+        tex_offset = len(merged_textures)
+        for tex in src_json.get("textures") or []:
+            ntex = copy.deepcopy(tex)
+            if "source" in ntex:
+                ntex["source"] = int(ntex["source"]) + img_offset
+            if "sampler" in ntex:
+                ntex["sampler"] = int(ntex["sampler"]) + smp_offset
+            merged_textures.append(ntex)
+
+        # Remap materials (give each part its own named material & remapped texture indices)
         mat_offset = len(merged_materials)
         src_materials = src_json.get("materials") or []
         if src_materials:
             for idx, mat in enumerate(src_materials):
                 nmat = copy.deepcopy(mat)
                 nmat["name"] = f"mat_{part_name}" if idx == 0 else f"mat_{part_name}_{idx}"
+                pbr = nmat.get("pbrMetallicRoughness")
+                if isinstance(pbr, dict):
+                    for tk in ("baseColorTexture", "metallicRoughnessTexture"):
+                        if isinstance(pbr.get(tk), dict) and "index" in pbr[tk]:
+                            pbr[tk]["index"] = int(pbr[tk]["index"]) + tex_offset
+                for tk in ("normalTexture", "occlusionTexture", "emissiveTexture"):
+                    if isinstance(nmat.get(tk), dict) and "index" in nmat[tk]:
+                        nmat[tk]["index"] = int(nmat[tk]["index"]) + tex_offset
                 merged_materials.append(nmat)
         else:
             merged_materials.append(
@@ -243,6 +275,12 @@ def merge_glbs(
         "bufferViews": merged_buffer_views,
         "accessors": merged_accessors,
     }
+    if merged_samplers:
+        gltf["samplers"] = merged_samplers
+    if merged_images:
+        gltf["images"] = merged_images
+    if merged_textures:
+        gltf["textures"] = merged_textures
 
     json_bytes = bytearray(json.dumps(gltf, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
     _pad4(json_bytes, 0x20)  # glTF 2.0 spec requires 0x20 space padding for JSON chunk

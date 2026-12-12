@@ -72,6 +72,7 @@ def reconstruct_mesh(
     calib_ref: Optional[Path | str] = None,
     skip_views: Optional[str] = None,
     sdf_offset: float = 0.0,
+    tex_size: Optional[int] = None,
     json_output: bool = True,
     binary: Optional[Path | str] = None,
 ) -> Dict[str, Any]:
@@ -112,6 +113,8 @@ def reconstruct_mesh(
         cmd.extend(["--skip-views", normalized_skip_views])
     if abs(float(sdf_offset)) > 1e-6:
         cmd.extend(["--sdf-offset", str(float(sdf_offset))])
+    if tex_size is not None:
+        cmd.extend(["--tex-size", str(int(tex_size))])
 
     cmd.extend(
         [

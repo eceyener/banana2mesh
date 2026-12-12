@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "banana2mesh"
-version = "0.2.0"
+version = "0.3.0"
 description = "Text-to-3D asset pipeline: multi-view orthographic Albedo/Normal/Depth generation + deterministic C++20 Surface Nets mesh reconstruction."
 readme = "README.md"
 license = {text = "MIT"}

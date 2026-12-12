@@ -547,8 +547,16 @@ function applyRenderMode() {
   if (!currentModel) return;
   currentModel.traverse(obj => {
     if (!obj.isMesh) return;
+    if (!obj.userData.origMaterial) {
+      obj.userData.origMaterial = obj.material;
+    }
     if (renderMode === 'textured') {
-      obj.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, metalness: 0.15 });
+      const orig = obj.userData.origMaterial;
+      if (orig && (orig.map || orig.normalMap)) {
+        obj.material = orig;
+      } else {
+        obj.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, metalness: 0.15 });
+      }
     } else if (renderMode === 'clay') {
       obj.material = new THREE.MeshStandardMaterial({ color: 0xd6dce8, roughness: 0.55, metalness: 0.05 });
     } else if (renderMode === 'wire') {

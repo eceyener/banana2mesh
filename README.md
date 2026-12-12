@@ -2,11 +2,11 @@
 
 **No GPU. No 3D AI model required.** Turn text prompts into `.glb` and `.obj` 3D meshes using Gemini Nano Banana 3 and a fast deterministic C++20 engine.
 
-Banana2Mesh asks a 2D image model (like **Google Gemini Nano Banana 3**) for aligned orthographic views (**Albedo**, **Normal Map**, **Depth Map**) and turns them into a watertight, textured 3D mesh on your CPU in ~1–2 seconds using a standalone C++20 engine.
+Banana2Mesh asks a 2D image model (like **Google Gemini Nano Banana 3**) for aligned orthographic views (**Albedo**, **Normal Map**, **Depth Map**) and turns them into a watertight, **UV-textured, tangent-space normal-mapped** 3D mesh on your CPU in ~2–3 seconds using a standalone C++20 engine (Surface Nets + IRLS Gauss-Newton silhouette/MVS refinement + harmonic occlusion inpainting + native glTF 2.0 PNG atlas baking).
 
-| Medieval Knight Helmet (`standard` 6-view) | Ornate Broadsword (`standard` 6-view) | Copper-Ceramic Teapot (`standard` 6-view) |
-| :---: | :---: | :---: |
-| ![Knight Helmet](assets/knight_helmet_preview.png) | ![Medieval Sword](assets/medieval_sword_preview.png) | ![Teapot](assets/teapot_6view_preview.png) |
+| Samurai Kabuto Helmet (`ultra-4k`, $0.34) | Medieval Knight Helmet (`standard`, $0.15) | Ornate Broadsword (`standard`, $0.15) | Copper-Ceramic Teapot (`standard`, $0.15) |
+| :---: | :---: | :---: | :---: |
+| ![Samurai Kabuto 4K](assets/samurai_kabuto_4k_preview.png) | ![Knight Helmet](assets/knight_helmet_preview.png) | ![Medieval Sword](assets/medieval_sword_preview.png) | ![Teapot](assets/teapot_6view_preview.png) |
 
 ---
 
@@ -61,14 +61,18 @@ uv run banana2mesh reconstruct --albedo output/knight_helmet/albedo.png \
 
 ## Modular 3-Part Character Mode (`gen-character`)
 
-Build stylized characters without hair or clothing occlusion by generating separate **`base`**, **`hair`**, and **`outfit`** meshes via chroma-key mannequin alignment and merging them into a single multi-node `.glb`:
+Build stylized characters without hair or clothing occlusion by generating separate **`base`**, **`hair`**, and **`outfit`** meshes via chroma-key mannequin alignment, baking per-part **2K/3K UV albedo + tangent-space normal maps**, and merging them into a single multi-node `.glb`:
 
-![3-Part Modular Anime Character (Base + Hair + Outfit)](assets/anime_character_3part_preview.png)
+| Astral Knight (`ultra-4k`, 3K UV+Normal, $1.02) | Close-Up Details (`ultra-4k` Textured + Clay Normal Map) | Adventurer Girl (`standard`, 2K UV+Normal, $0.45) |
+| :---: | :---: | :---: |
+| ![4K Astral Knight](assets/anime_valkyrie_4k_preview.png) | ![4K Astral Knight Close-Ups](assets/anime_valkyrie_4k_closeups.png) | ![2K Adventurer Girl](assets/anime_character_3part_preview.png) |
 
 ```bash
 uv run banana2mesh gen-character "stylized anime RPG adventurer girl" --preset standard
+# Or 4K hero character with high spatial thinking + 3K baked UV albedo & normal maps:
+uv run banana2mesh gen-character "stylized anime astral knight girl" --preset ultra-4k
 ```
-Each part is reconstructed independently (~3× preset cost) as named glTF nodes (`base`, `hair`, `outfit`) you can toggle on/off in Banana2Mesh Studio, Blender, Unity, or Godot.
+Each part is reconstructed independently (~3× preset cost) as named glTF nodes (`base`, `hair`, `outfit`) with dedicated PBR materials you can toggle on/off in Banana2Mesh Studio, Blender, Unity, or Godot.
 
 ---
 
@@ -134,10 +138,10 @@ Then open **Banana2Mesh Studio** directly in Antigravity's side pane (`sidecar:/
 
 ---
 
-## What Works Best & Current Limitations (v0.2)
+## What Works Best & Current Limitations (v0.3)
 
-- **Great at:** Hero props, helmets, armor, weapons, furniture, pottery, stylized characters, vehicles, architectural pieces.
-- **Current limitations *(planned for future updates)*:** Very thin wispy hair/fur, transparent refractive glass, and deeply occluded hollow interiors that aren't visible from the 6 orthographic views. Additional views, UV/texture baking, and mesh decimation are on the roadmap.
+- **Great at:** Hero props, helmets, armor, weapons, furniture, pottery, modular stylized characters (with embedded 2K/3K UV albedo + tangent-space normal maps), vehicles, architectural pieces.
+- **Current limitations *(planned for future updates)*:** Very thin wispy hair/fur, transparent refractive glass, deeply occluded hollow interiors not visible from the 6 orthographic views, and automatic quad-retopology / mesh decimation (on the roadmap).
 
 ## License
 
