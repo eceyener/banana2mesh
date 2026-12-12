@@ -443,7 +443,7 @@ def run_character_generation(
                 f"[{part_name}] Reconstructing calibrated {part_name} mesh in C++20 ({resolved_grid}^3)...",
                 base_pct + (2 * pct_per_part) // 3,
             )
-            part_sdf_offset = -0.010 if part_name == "outfit" else (-0.006 if part_name == "hair" else 0.0)
+            part_sdf_offset = -0.005 if part_name == "outfit" else (-0.003 if part_name == "hair" else 0.0)
             # In Top-Down view, the stripped #FF00FF head sits directly above the torso/cape/skirt,
             # creating a vertical hole in the outfit silhouette. Skipping top+bottom on outfit keeps 4-view horizontal closure intact.
             part_skip_views = "top,bottom" if (part_name == "outfit" and resolved_layout == "6view") else effective_skip_views

@@ -714,6 +714,127 @@ static void applyFrequencyMicroRelief(
 
 static void rasterizeViewZBuffer(OrthoView& view, const Mesh& mesh, float pxPerWorld);
 
+    // Optional Base-Constrained 3D Alignment & Non-Penetration Renormalization (for modular hair/outfit over base)
+    static float sampleGrid3D(const std::vector<float>& grid, int N, const Vec3& p) {
+        float fx = std::clamp((p.x + 1.0f) * 0.5f * float(N - 1), 0.0f, float(N - 1.001f));
+        float fy = std::clamp((p.y + 1.0f) * 0.5f * float(N - 1), 0.0f, float(N - 1.001f));
+        float fz = std::clamp((p.z + 1.0f) * 0.5f * float(N - 1), 0.0f, float(N - 1.001f));
+        int x0 = int(fx), y0 = int(fy), z0 = int(fz);
+        int x1 = std::min(x0 + 1, N - 1), y1 = std::min(y0 + 1, N - 1), z1 = std::min(z0 + 1, N - 1);
+        float tx = fx - x0, ty = fy - y0, tz = fz - z0;
+        auto at = [&](int x, int y, int z) -> float {
+            return grid[(static_cast<size_t>(z) * N + y) * N + x];
+        };
+        float c00 = at(x0,y0,z0)*(1-tx) + at(x1,y0,z0)*tx;
+        float c10 = at(x0,y1,z0)*(1-tx) + at(x1,y1,z0)*tx;
+        float c01 = at(x0,y0,z1)*(1-tx) + at(x1,y0,z1)*tx;
+        float c11 = at(x0,y1,z1)*(1-tx) + at(x1,y1,z1)*tx;
+        float c0 = c00*(1-ty) + c10*ty;
+        float c1 = c01*(1-ty) + c11*ty;
+        return c0*(1-tz) + c1*tz;
+    }
+
+    static Vec3 gradGrid3D(const std::vector<float>& grid, int N, const Vec3& p) {
+        float h = 2.0f / float(N - 1);
+        float gx = sampleGrid3D(grid, N, {p.x + h, p.y, p.z}) - sampleGrid3D(grid, N, {p.x - h, p.y, p.z});
+        float gy = sampleGrid3D(grid, N, {p.x, p.y + h, p.z}) - sampleGrid3D(grid, N, {p.x, p.y - h, p.z});
+        float gz = sampleGrid3D(grid, N, {p.x, p.y, p.z + h}) - sampleGrid3D(grid, N, {p.x, p.y, p.z - h});
+        return normalize(Vec3(gx, gy, gz));
+    }
+
+    static void renormalizeAgainstBaseSDF(
+        Mesh& m,
+        const std::vector<float>& baseSdf,
+        int N,
+        float minClearance,
+        bool allowGlobalShift,
+        std::ostream& log
+    ) {
+        if (baseSdf.empty() || m.pos.empty()) return;
+        computeVertexNormals(m);
+        const size_t nv = m.pos.size();
+
+        // 1) Optional global sub-pixel contact recentering (balances asymmetric +Z/-Z or +X/-X registration drift)
+        if (allowGlobalShift) {
+            double sx = 0.0, sy = 0.0, sz = 0.0;
+            size_t cnt = 0;
+            for (size_t i = 0; i < nv; ++i) {
+                float d = sampleGrid3D(baseSdf, N, m.pos[i]);
+                if (d > -0.014f && d < minClearance) {
+                    Vec3 g = gradGrid3D(baseSdf, N, m.pos[i]);
+                    if (dot(m.nrm[i], g) > 0.25f) {
+                        float push = minClearance - d;
+                        sx += g.x * push; sy += g.y * push; sz += g.z * push;
+                        ++cnt;
+                    }
+                }
+            }
+            if (cnt >= 40) {
+                Vec3 shift(float(sx / double(cnt)) * 0.5f, float(sy / double(cnt)) * 0.25f, float(sz / double(cnt)) * 0.5f);
+                float sl = length(shift);
+                if (sl > 0.014f) shift = shift * (0.014f / sl);
+                if (sl > 1e-4f) {
+                    for (auto& p : m.pos) p += shift;
+                    log << "  Base renormalization shift: (" << shift.x << ", " << shift.y << ", " << shift.z
+                        << ") from " << cnt << " contact verts\n";
+                }
+            }
+        }
+
+        // 2) Local exterior non-penetration clearance push-out (only genuine thin-surface poke-through, never deep interior caps)
+        std::vector<uint8_t> touched(nv, 0);
+        size_t pushed = 0;
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) reduction(+:pushed)
+        #endif
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            size_t idx = static_cast<size_t>(i);
+            float d = sampleGrid3D(baseSdf, N, m.pos[idx]);
+            if (d > -0.014f && d < minClearance) {
+                Vec3 g = gradGrid3D(baseSdf, N, m.pos[idx]);
+                if (dot(m.nrm[idx], g) > 0.25f) {
+                    float push = std::min(minClearance - d, 0.018f);
+                    m.pos[idx] += g * push;
+                    touched[idx] = 1;
+                    ++pushed;
+                }
+            }
+        }
+
+        // Smooth transition on pushed vertices + 1-ring so the contact shell stays silky smooth
+        if (pushed > 0) {
+            auto adj = buildVertexAdjacency(m);
+            std::vector<uint8_t> smoothMask = touched;
+            for (size_t i = 0; i < nv; ++i) {
+                if (!touched[i]) continue;
+                for (uint32_t nb : adj[i]) smoothMask[nb] = 1;
+            }
+            std::vector<Vec3> tmp = m.pos;
+            for (int it = 0; it < 2; ++it) {
+                #ifdef _OPENMP
+                #pragma omp parallel for schedule(static)
+                #endif
+                for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+                    size_t idx = static_cast<size_t>(i);
+                    if (!smoothMask[idx] || adj[idx].empty()) { tmp[idx] = m.pos[idx]; continue; }
+                    Vec3 avg(0, 0, 0);
+                    for (uint32_t nb : adj[idx]) avg += m.pos[nb];
+                    avg = avg * (1.0f / float(adj[idx].size()));
+                    Vec3 cand = m.pos[idx] * 0.55f + avg * 0.45f;
+                    // Re-enforce clearance after smoothing
+                    float d = sampleGrid3D(baseSdf, N, cand);
+                    if (touched[idx] && d > -0.014f && d < minClearance) {
+                        cand += gradGrid3D(baseSdf, N, cand) * (minClearance - d);
+                    }
+                    tmp[idx] = cand;
+                }
+                m.pos.swap(tmp);
+            }
+            computeVertexNormals(m);
+            log << "  Base clearance renormalization: resolved " << pushed << " poke-through verts (minClear=" << minClearance << ")\n";
+        }
+    }
+
     // Step 4.2: IRLS Huber Damped Gauss-Newton Inverse Projection Refinement
     // Minimizes sub-pixel 2D silhouette (EDT) error + cross-view photometric MVS consistency + bilateral Laplacian
     static Vec3 solveSPD3x3(const float A[6], const Vec3& b) {
@@ -2403,6 +2524,10 @@ int main(int argc, char** argv) {
 
     int N = cfg.grid;
     float maxExtentPx = 1.0f;
+    std::vector<OrthoView> baseViews;
+    std::vector<float> baseSdf;
+    std::vector<std::vector<float>> baseFrontZ;
+    int baseZScale = 2; // 1/2-res front Z-buffer for ultra-fast base occlusion testing
     if (useCalibRef) {
         int rqw = calibRefSheet.w / cols;
         int rqh = calibRefSheet.h / rows;
@@ -2414,6 +2539,7 @@ int main(int argc, char** argv) {
         float sx = (rqw == qw) ? 1.0f : (float(qw) / float(rqw));
         float sy = (rqh == qh) ? 1.0f : (float(qh) / float(rqh));
         std::vector<float> refW(numViews, 1.0f), refH(numViews, 1.0f);
+        baseViews.resize(numViews);
         log << "Shared world calibration from --calib-ref (" << calibRefSheet.w << "x" << calibRefSheet.h
             << ", tile=" << rqw << "x" << rqh << "):\n";
         for (int i = 0; i < numViews; ++i) {
@@ -2424,6 +2550,16 @@ int main(int argc, char** argv) {
             views[i].cy = 0.5f * float(ry0 + ry1) * sy;
             refW[i] = float(rx1 - rx0 + 1) * sx;
             refH[i] = float(ry1 - ry0 + 1) * sy;
+
+            baseViews[i].name = views[i].name;
+            baseViews[i].right = views[i].right;
+            baseViews[i].up = views[i].up;
+            baseViews[i].toward = views[i].toward;
+            baseViews[i].skipped = views[i].skipped;
+            if (!views[i].skipped) {
+                baseViews[i].albedo = std::move(refTile);
+                baseViews[i].buildMaskAndSDF();
+            }
             log << "  Ref " << views[i].name << ": bbox=(" << rx0 << "," << ry0
                 << ")-(" << rx1 << "," << ry1 << ") -> cx=" << views[i].cx
                 << ", cy=" << views[i].cy << "\n";
@@ -2444,6 +2580,7 @@ int main(int argc, char** argv) {
                         float ratio = refH[i] / avgSideZ;
                         if (ratio > 1.32f || ratio < 0.72f) {
                             views[i].skipped = true;
+                            baseViews[i].skipped = true;
                             --activeViews;
                             log << "  Auto-skipped " << views[i].name
                                 << ": calib-ref perspective Z-extent mismatch vs side views ("
@@ -2473,6 +2610,86 @@ int main(int argc, char** argv) {
         return (static_cast<size_t>(z) * N + y) * N + x;
     };
 
+    // If --calib-ref is active (modular hair/outfit), build the exact 3D base mannequin SDF & per-view front Z-buffers
+    // so chroma-masked body parts (e.g. face in Front view) NEVER carve holes through rear hair, braids, or capes behind them!
+    float refPxPerWorld = pxPerWorld;
+    float refScaleU = 1.0f, refScaleV = 1.0f;
+    if (useCalibRef) {
+        int rqw = calibRefSheet.w / cols;
+        int rqh = calibRefSheet.h / rows;
+        refScaleU = float(rqw) / float(qw);
+        refScaleV = float(rqh) / float(qh);
+        refPxPerWorld = pxPerWorld * refScaleU;
+        float refWorldPerPx = 1.0f / refPxPerWorld;
+
+        baseSdf.assign(static_cast<size_t>(N) * N * N, 1.0f);
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic)
+        #endif
+        for (int iz = 0; iz < N; ++iz) {
+            float wz = gridCoord(iz);
+            for (int iy = 0; iy < N; ++iy) {
+                float wy = gridCoord(iy);
+                for (int ix = 0; ix < N; ++ix) {
+                    Vec3 p(gridCoord(ix), wy, wz);
+                    float maxB = -1e9f;
+                    for (int v = 0; v < numViews; ++v) {
+                        if (baseViews[v].skipped) continue;
+                        float u, vv, z;
+                        baseViews[v].project(p, refPxPerWorld, u, vv, z);
+                        float dW = baseViews[v].sampleSDFPx(u, vv) * refWorldPerPx;
+                        if (dW > maxB) maxB = dW;
+                    }
+                    baseSdf[idx3(ix, iy, iz)] = maxB;
+                }
+            }
+        }
+        blurSDF3D(baseSdf, N, 1);
+
+        // Compute per-view front Z-buffer of baseSdf (half-res for speed)
+        baseFrontZ.resize(numViews);
+        int zw = std::max(1, rqw / baseZScale);
+        int zh = std::max(1, rqh / baseZScale);
+        for (int v = 0; v < numViews; ++v) {
+            if (baseViews[v].skipped) continue;
+            baseFrontZ[v].assign(static_cast<size_t>(zw) * zh, -2.0f);
+            #ifdef _OPENMP
+            #pragma omp parallel for schedule(dynamic)
+            #endif
+            for (int py = 0; py < zh; ++py) {
+                float fy = (py + 0.5f) * float(baseZScale);
+                for (int px = 0; px < zw; ++px) {
+                    float fx = (px + 0.5f) * float(baseZScale);
+                    if (baseViews[v].sampleSDFPx(fx, fy) > 2.0f) continue;
+                    float wu = (fx - baseViews[v].cx) * refWorldPerPx;
+                    float wv = (baseViews[v].cy - fy) * refWorldPerPx;
+                    Vec3 basePt = baseViews[v].right * wu + baseViews[v].up * wv;
+                    for (float t = 0.95f; t >= -0.95f; t -= 0.012f) {
+                        Vec3 p = basePt + baseViews[v].toward * t;
+                        if (p.x < -1.0f || p.x > 1.0f || p.y < -1.0f || p.y > 1.0f || p.z < -1.0f || p.z > 1.0f) continue;
+                        int ix = std::clamp(int((p.x + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
+                        int iy = std::clamp(int((p.y + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
+                        int iz = std::clamp(int((p.z + 1.0f) * 0.5f * (N - 1)), 0, N - 1);
+                        if (baseSdf[idx3(ix, iy, iz)] <= 0.0f) {
+                            baseFrontZ[v][static_cast<size_t>(py) * zw + px] = t;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        log << "  Built 3D base occlusion hull (" << N << "^3) & front Z-buffers for chroma-key occlusion protection\n";
+    }
+
+    auto sampleBaseFrontZ = [&](int v, float uRef, float vRef) -> float {
+        int rqw = baseViews[v].albedo.w, rqh = baseViews[v].albedo.h;
+        int zw = std::max(1, rqw / baseZScale);
+        int zh = std::max(1, rqh / baseZScale);
+        int ix = std::clamp(int(uRef / float(baseZScale)), 0, zw - 1);
+        int iy = std::clamp(int(vRef / float(baseZScale)), 0, zh - 1);
+        return baseFrontZ[v][static_cast<size_t>(iy) * zw + ix];
+    };
+
     #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic)
     #endif
@@ -2484,12 +2701,35 @@ int main(int argc, char** argv) {
                 float wx = gridCoord(ix);
                 Vec3 p(wx, wy, wz);
                 float maxSdf = -1e9f;
+                int partSeen = 0;
+                int usedViews = 0;
                 for (int v = 0; v < numViews; ++v) {
                     if (views[v].skipped) continue;
                     float u, vv, z;
                     views[v].project(p, pxPerWorld, u, vv, z);
-                    float dWorld = views[v].sampleSDFPx(u, vv) * worldPerPx;
+                    float dPartPx = views[v].sampleSDFPx(u, vv);
+                    if (dPartPx <= 0.0f) ++partSeen;
+
+                    if (useCalibRef && dPartPx > 0.0f) {
+                        // Check if this transparent pixel is actually occluded by the opaque base mannequin in front of p
+                        float uRef = u * refScaleU, vRef = vv * refScaleV;
+                        if (baseViews[v].sampleSDFPx(uRef, vRef) <= 1.5f) {
+                            float zBase = sampleBaseFrontZ(v, uRef, vRef);
+                            if (zBase > -1.5f && z < zBase - 0.055f) {
+                                // View v sees the opaque base mannequin far in front of p (e.g. face in front of rear hair/braids)
+                                // -> do not carve rear layers, while still cleanly opening the front face surface!
+                                continue;
+                            }
+                        }
+                    }
+
+                    float dWorld = dPartPx * worldPerPx;
                     if (dWorld > maxSdf) maxSdf = dWorld;
+                    ++usedViews;
+                }
+                // Guard: if NO view actually sees the part here (e.g. inside bare bald head/legs of outfit), it is empty!
+                if (useCalibRef && (partSeen == 0 || usedViews == 0)) {
+                    maxSdf = std::max(maxSdf, 0.05f);
                 }
                 sdf[idx3(ix, iy, iz)] = maxSdf;
             }
@@ -2757,6 +2997,11 @@ int main(int argc, char** argv) {
     bilateralTaubinSmooth(mesh, cfg.smoothIters, 0.45f, -0.47f, 0.38f);
     computeVertexNormals(mesh);
 
+    // Step 4.1: Base-Constrained 3D Alignment & Clearance Renormalization (tailors outfit/hair cleanly onto base)
+    if (useCalibRef && !baseSdf.empty()) {
+        renormalizeAgainstBaseSDF(mesh, baseSdf, N, 0.0055f, true, log);
+    }
+
     // Step 4.2: IRLS Huber Damped Gauss-Newton Inverse Projection (Silhouette EDT + Cross-View MVS)
     if (cfg.refineIters > 0) {
         refineMeshInverseLeastSquares(mesh, views, pxPerWorld, cfg.sdfOffset, cfg.refineIters, log, "Inverse LS coarse");
@@ -2774,9 +3019,12 @@ int main(int argc, char** argv) {
         adaptiveSubdivideHighGradient(mesh, views, pxPerWorld, resolvedSubdiv, log);
     }
 
-    // Step 4.7: Fine-Level Inverse Projection Polish & Micro-Fold Untangling
+    // Step 4.7: Fine-Level Inverse Projection Polish, Base Clearance Re-Lock & Micro-Fold Untangling
     if (cfg.refineIters > 0 && mesh.pos.size() > preSubdivVerts) {
         refineMeshInverseLeastSquares(mesh, views, pxPerWorld, cfg.sdfOffset, 2, log, "Inverse LS fine");
+    }
+    if (useCalibRef && !baseSdf.empty()) {
+        renormalizeAgainstBaseSDF(mesh, baseSdf, N, 0.0050f, false, log);
     }
     untangleMicroFolds(mesh, 2, log);
 

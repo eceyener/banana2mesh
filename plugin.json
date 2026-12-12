@@ -1,7 +1,7 @@
 {
   "name": "banana2mesh",
   "displayName": "Banana2Mesh",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Use Gemini Nano Banana 3 to create 3D assets (.glb & .obj) — zero GPU, zero 3D neural weights, deterministic C++20 Surface Nets + 3D Studio sidecar.",
   "suggestedPrompts": [
     "Open Banana2Mesh Studio in the side panel",
