@@ -3220,14 +3220,23 @@ int main(int argc, char** argv) {
                 float wx = gridCoord(ix);
                 Vec3 p(wx, wy, wz);
                 float maxSdf = -1e9f;
+                float maxUnprotectedSdf = -1e9f;
                 int partSeen = 0;
+                int seenX = 0, seenZ = 0;
                 int usedViews = 0;
+                int skippedOcc = 0;
                 for (int v = 0; v < numViews; ++v) {
                     if (views[v].skipped) continue;
                     float u, vv, z;
                     views[v].project(p, pxPerWorld, u, vv, z);
                     float dPartPx = views[v].sampleSDFPx(u, vv);
-                    if (dPartPx <= 0.0f) ++partSeen;
+                    float dWorld = dPartPx * worldPerPx;
+                    if (dWorld > maxUnprotectedSdf) maxUnprotectedSdf = dWorld;
+                    if (dPartPx <= 0.0f) {
+                        ++partSeen;
+                        if (std::abs(views[v].toward.x) > 0.5f) ++seenX;
+                        else if (std::abs(views[v].toward.z) > 0.5f) ++seenZ;
+                    }
 
                     if (useCalibRef && dPartPx > 0.0f) {
                         // Check if this transparent pixel is actually occluded by the opaque base mannequin in front of p
@@ -3237,18 +3246,27 @@ int main(int argc, char** argv) {
                             if (zBase > -1.5f && z < zBase - 0.055f) {
                                 // View v sees the opaque base mannequin far in front of p (e.g. face in front of rear hair/braids)
                                 // -> do not carve rear layers, while still cleanly opening the front face surface!
+                                ++skippedOcc;
                                 continue;
                             }
                         }
                     }
 
-                    float dWorld = dPartPx * worldPerPx;
                     if (dWorld > maxSdf) maxSdf = dWorld;
                     ++usedViews;
                 }
-                // Guard: if NO view actually sees the part here (e.g. inside bare bald head/legs of outfit), it is empty!
-                if (useCalibRef && (partSeen == 0 || usedViews == 0)) {
-                    maxSdf = std::max(maxSdf, 0.05f);
+                if (useCalibRef) {
+                    // Guard 1: if NO view actually sees the part here (e.g. inside bare bald head/legs of outfit), it is empty!
+                    if (partSeen == 0 || usedViews == 0) {
+                        maxSdf = std::max(maxSdf, 0.05f);
+                    } else if (skippedOcc > 0 && (seenX == 0 || seenZ == 0)) {
+                        // Guard 2 (Orthogonal-Axis Visibility Invariant): if an entire orthogonal axis (X or Z) was
+                        // skipped by base-arm/body occlusion with ZERO views on that axis seeing the part, any voxel
+                        // floating outside the base body is a guaranteed occlusion-shadow ghost (e.g. phantom second braid).
+                        if (baseSdf[idx3(ix, iy, iz)] > 0.022f) {
+                            maxSdf = std::max(maxSdf, maxUnprotectedSdf);
+                        }
+                    }
                 }
                 sdf[idx3(ix, iy, iz)] = maxSdf;
             }
