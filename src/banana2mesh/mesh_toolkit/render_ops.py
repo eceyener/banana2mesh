@@ -92,10 +92,12 @@ def _render_single_view(
 
         p0, p1, p2 = F[:, 0], F[:, 1], F[:, 2]
         face_n = np.cross(V[p1] - V[p0], V[p2] - V[p0])
-        vis = (face_n @ fwd) > -1e-6
+        dots = face_n @ fwd
+        vis = (np.abs(dots) > 1e-10) if mat.double_sided else (dots > -1e-6)
         if not np.any(vis):
             continue
         p0, p1, p2 = p0[vis], p1[vis], p2[vis]
+        face_flip = (dots[vis] < 0.0) if mat.double_sided else None
 
         x = V @ right
         y = V @ up
@@ -117,13 +119,13 @@ def _render_single_view(
         u0, v0, z0 = u0[in_view], v0[in_view], z0[in_view]
         u1, v1, z1 = u1[in_view], v1[in_view], z1[in_view]
         u2, v2, z2 = u2[in_view], v2[in_view], z2[in_view]
+        if face_flip is not None:
+            face_flip = face_flip[in_view]
 
         max_span = np.maximum(
             np.maximum(np.abs(u1 - u0), np.abs(u2 - u0)),
             np.maximum(np.abs(v1 - v0), np.abs(v2 - v0)),
         )
-        k = int(np.clip(np.ceil(np.percentile(max_span, 99) * 1.6), 3, 36))
-        barys = [(i / k, j / k, 1.0 - (i + j) / k) for i in range(k + 1) for j in range(k + 1 - i)]
 
         metal = float(mat.metallic_factor)
         rough = float(np.clip(mat.roughness_factor, 0.08, 1.0))
@@ -132,41 +134,60 @@ def _render_single_view(
         nrm_scale = float(mat.normal_scale)
         bcf = np.array(mat.base_color_factor[:3], dtype=np.float32)
 
-        for a, b, c in barys:
-            uu = (a * u0 + b * u1 + c * u2).astype(np.int32)
-            vv = (a * v0 + b * v1 + c * v2).astype(np.int32)
-            ok = (uu >= 0) & (uu < res) & (vv >= 0) & (vv < res)
-            if not np.any(ok):
-                continue
-            uu, vv = uu[ok], vv[ok]
-            zz = a * z0[ok] + b * z1[ok] + c * z2[ok]
-            pa, pb, pc = p0[ok], p1[ok], p2[ok]
-
-            flat = vv * res + uu
+        def shade_and_splat(
+            uu: np.ndarray,
+            vv: np.ndarray,
+            zz: np.ndarray,
+            a: np.ndarray | float,
+            b: np.ndarray | float,
+            c: np.ndarray | float,
+            pa: np.ndarray,
+            pb: np.ndarray,
+            pc: np.ndarray,
+            fl: Optional[np.ndarray] = None,
+        ) -> None:
             order = np.argsort(zz)
-            flat, zz, pa, pb, pc = flat[order], zz[order], pa[order], pb[order], pc[order]
-            uu, vv = uu[order], vv[order]
+            zz_s = zz[order]
+            uu_s, vv_s = uu[order], vv[order]
+            pa_s, pb_s, pc_s = pa[order], pb[order], pc[order]
+            if isinstance(a, np.ndarray):
+                a_s, b_s, c_s = a[order], b[order], c[order]
+            else:
+                a_s, b_s, c_s = a, b, c
+            fl_s = fl[order] if fl is not None else None
 
-            cur_z = zbuf[vv, uu]
-            front = zz > cur_z
+            front = zz_s > zbuf[vv_s, uu_s]
             if not np.any(front):
-                continue
-            uu, vv, zz = uu[front], vv[front], zz[front]
-            pa, pb, pc = pa[front], pb[front], pc[front]
+                return
+            uu_s, vv_s, zz_s = uu_s[front], vv_s[front], zz_s[front]
+            pa_s, pb_s, pc_s = pa_s[front], pb_s[front], pc_s[front]
+            if isinstance(a_s, np.ndarray):
+                a_w = a_s[front][:, None]
+                b_w = b_s[front][:, None]
+                c_w = c_s[front][:, None]
+            else:
+                a_w, b_w, c_w = a_s, b_s, c_s
+            fl_f = fl_s[front] if fl_s is not None else None
 
-            nv_vec = a * N[pa] + b * N[pb] + c * N[pc]
+            nv_vec = a_w * N[pa_s] + b_w * N[pb_s] + c_w * N[pc_s]
             nv_vec /= np.maximum(np.linalg.norm(nv_vec, axis=1, keepdims=True), 1e-6)
+            if fl_f is not None and np.any(fl_f):
+                nv_vec[fl_f] = -nv_vec[fl_f]
 
             if UV is not None and (alb_tex is not None or nrm_tex is not None):
-                tuv = a * UV[pa] + b * UV[pb] + c * UV[pc]
+                tuv = a_w * UV[pa_s] + b_w * UV[pb_s] + c_w * UV[pc_s]
                 if nrm_tex is not None and TAN is not None:
                     ts = _sample_tex_bilinear(nrm_tex, tuv[:, 0], tuv[:, 1]) * 2.0 - 1.0
                     ts[:, 0] *= nrm_scale
                     ts[:, 1] *= nrm_scale
-                    t_interp = a * TAN[pa, :3] + b * TAN[pb, :3] + c * TAN[pc, :3]
+                    t_interp = a_w * TAN[pa_s, :3] + b_w * TAN[pb_s, :3] + c_w * TAN[pc_s, :3]
                     t_interp -= nv_vec * np.sum(t_interp * nv_vec, axis=1, keepdims=True)
                     t_interp /= np.maximum(np.linalg.norm(t_interp, axis=1, keepdims=True), 1e-6)
-                    tw = np.where((a * TAN[pa, 3] + b * TAN[pb, 3] + c * TAN[pc, 3]) >= 0.0, 1.0, -1.0)[:, None]
+                    if isinstance(a_w, np.ndarray):
+                        tw_raw = a_w[:, 0] * TAN[pa_s, 3] + b_w[:, 0] * TAN[pb_s, 3] + c_w[:, 0] * TAN[pc_s, 3]
+                    else:
+                        tw_raw = a_w * TAN[pa_s, 3] + b_w * TAN[pb_s, 3] + c_w * TAN[pc_s, 3]
+                    tw = np.where(tw_raw >= 0.0, 1.0, -1.0)[:, None]
                     bitan = np.cross(nv_vec, t_interp) * tw
                     nw = t_interp * ts[:, 0:1] + bitan * ts[:, 1:2] + nv_vec * np.maximum(ts[:, 2:3], 0.05)
                     nv_vec = nw / np.maximum(np.linalg.norm(nw, axis=1, keepdims=True), 1e-6)
@@ -174,13 +195,17 @@ def _render_single_view(
                 if shade_low == "pbr" and alb_tex is not None:
                     albedo = _sample_tex_bilinear(alb_tex, tuv[:, 0], tuv[:, 1]) * bcf[None, :]
                 elif shade_low == "pbr" and COL is not None:
-                    albedo = (a * COL[pa] + b * COL[pb] + c * COL[pc]) * bcf[None, :]
+                    albedo = (a_w * COL[pa_s] + b_w * COL[pb_s] + c_w * COL[pc_s]) * bcf[None, :]
+                elif shade_low == "pbr":
+                    albedo = np.broadcast_to(bcf[None, :], (len(uu_s), 3)).copy()
                 else:
-                    albedo = np.full((len(uu), 3), 0.78, dtype=np.float32)
+                    albedo = np.full((len(uu_s), 3), 0.78, dtype=np.float32)
             elif shade_low == "pbr" and COL is not None:
-                albedo = (a * COL[pa] + b * COL[pb] + c * COL[pc]) * bcf[None, :]
+                albedo = (a_w * COL[pa_s] + b_w * COL[pb_s] + c_w * COL[pc_s]) * bcf[None, :]
+            elif shade_low == "pbr":
+                albedo = np.broadcast_to(bcf[None, :], (len(uu_s), 3)).copy()
             else:
-                albedo = np.full((len(uu), 3), 0.78, dtype=np.float32)
+                albedo = np.full((len(uu_s), 3), 0.78, dtype=np.float32)
 
             if shade_low == "normals":
                 rgb_out = np.clip(nv_vec * 0.5 + 0.5, 0.0, 1.0)
@@ -199,8 +224,73 @@ def _render_single_view(
                     lit = albedo * (0.30 + diff_scale * (0.68 * nd1 + 0.25 * nd2)) + spec + rim * spec_tint
                     rgb_out = np.clip(lit, 0.0, 1.0)
 
-            zbuf[vv, uu] = zz
-            img[vv, uu] = (rgb_out * 255.0).astype(np.uint8)
+            zbuf[vv_s, uu_s] = zz_s
+            img[vv_s, uu_s] = (rgb_out * 255.0).astype(np.uint8)
+
+        # Bucket 1: Fast vectorized barycentric pass for small/medium triangles (span <= 22 px)
+        small = max_span <= 22.0
+        if np.any(small):
+            sp0, sp1, sp2 = p0[small], p1[small], p2[small]
+            su0, sv0, sz0 = u0[small], v0[small], z0[small]
+            su1, sv1, sz1 = u1[small], v1[small], z1[small]
+            su2, sv2, sz2 = u2[small], v2[small], z2[small]
+            sfl = face_flip[small] if face_flip is not None else None
+            k = int(np.clip(np.ceil(float(max_span[small].max()) * 1.5), 3, 34))
+            for i in range(k + 1):
+                ai = i / k
+                for j in range(k + 1 - i):
+                    bj = j / k
+                    ck = 1.0 - ai - bj
+                    uu = (ai * su0 + bj * su1 + ck * su2).astype(np.int32)
+                    vv = (ai * sv0 + bj * sv1 + ck * sv2).astype(np.int32)
+                    ok = (uu >= 0) & (uu < res) & (vv >= 0) & (vv < res)
+                    if not np.any(ok):
+                        continue
+                    zz = ai * sz0[ok] + bj * sz1[ok] + ck * sz2[ok]
+                    shade_and_splat(uu[ok], vv[ok], zz, ai, bj, ck, sp0[ok], sp1[ok], sp2[ok], sfl[ok] if sfl is not None else None)
+
+        # Bucket 2: Exact pixel-bbox rasterizer for large low-poly CAD triangles (zero pinholes!)
+        large_ids = np.nonzero(~small)[0]
+        for ti in large_ids.tolist():
+            x0_f, y0_f, z0_f = float(u0[ti]), float(v0[ti]), float(z0[ti])
+            x1_f, y1_f, z1_f = float(u1[ti]), float(v1[ti]), float(z1[ti])
+            x2_f, y2_f, z2_f = float(u2[ti]), float(v2[ti]), float(z2[ti])
+            bx0 = max(0, int(np.floor(min(x0_f, x1_f, x2_f))))
+            bx1 = min(res - 1, int(np.ceil(max(x0_f, x1_f, x2_f))))
+            by0 = max(0, int(np.floor(min(y0_f, y1_f, y2_f))))
+            by1 = min(res - 1, int(np.ceil(max(y0_f, y1_f, y2_f))))
+            if bx1 < bx0 or by1 < by0:
+                continue
+            denom = (y1_f - y2_f) * (x0_f - x2_f) + (x2_f - x1_f) * (y0_f - y2_f)
+            if abs(denom) < 1e-8:
+                continue
+            gx, gy = np.meshgrid(
+                np.arange(bx0, bx1 + 1, dtype=np.float32),
+                np.arange(by0, by1 + 1, dtype=np.float32),
+            )
+            gx = gx.reshape(-1)
+            gy = gy.reshape(-1)
+            a_b = ((y1_f - y2_f) * (gx - x2_f) + (x2_f - x1_f) * (gy - y2_f)) / denom
+            b_b = ((y2_f - y0_f) * (gx - x2_f) + (x0_f - x2_f) * (gy - y2_f)) / denom
+            c_b = 1.0 - a_b - b_b
+            inside = (a_b >= -1e-4) & (b_b >= -1e-4) & (c_b >= -1e-4)
+            if not np.any(inside):
+                continue
+            ai = np.clip(a_b[inside], 0.0, 1.0)
+            bi = np.clip(b_b[inside], 0.0, 1.0)
+            ci = np.clip(c_b[inside], 0.0, 1.0)
+            uu = gx[inside].astype(np.int32)
+            vv = gy[inside].astype(np.int32)
+            zz = ai * z0_f + bi * z1_f + ci * z2_f
+            n_in = len(uu)
+            fl_arr = np.full(n_in, bool(face_flip[ti]), dtype=bool) if face_flip is not None else None
+            shade_and_splat(
+                uu, vv, zz, ai, bi, ci,
+                np.full(n_in, int(p0[ti]), dtype=np.int32),
+                np.full(n_in, int(p1[ti]), dtype=np.int32),
+                np.full(n_in, int(p2[ti]), dtype=np.int32),
+                fl_arr,
+            )
 
     pil_img = Image.fromarray(img, mode="RGB")
     draw = ImageDraw.Draw(pil_img)

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "banana2mesh"
-version = "0.4.0"
-description = "Text-to-3D asset pipeline: multi-view orthographic Albedo/Normal/Depth generation + deterministic C++20 Surface Nets mesh reconstruction."
+version = "1.0.0"
+description = "Hybrid Procedural CAD, Parametric Character & Gemini Nano Banana 3D Asset Studio — zero-GPU C++20 core, Python SDK & Agent CLI."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"

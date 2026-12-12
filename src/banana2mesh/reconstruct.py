@@ -217,11 +217,79 @@ def _find_compiler(preferred: Optional[str] = None) -> tuple[Optional[str], Opti
     return (None, None)
 
 
+def _build_native_core(
+    root: Path,
+    kind: str,
+    exe: str,
+) -> Optional[Dict[str, Any]]:
+    """Compile the unified zero-dep C++20 shared library (CAD/CSG + Parametric Character/AutoFit)."""
+    cad_dir = root / "cpp" / "core" / "cad"
+    char_dir = root / "cpp" / "core" / "character"
+    if not cad_dir.is_dir() and not char_dir.is_dir():
+        return None
+
+    sources: List[str] = []
+    includes: List[str] = []
+    if cad_dir.is_dir():
+        sources.extend(str(p) for p in sorted((cad_dir / "src").glob("*.cpp")))
+        capi_cad = cad_dir / "b2m_cad_capi.cpp"
+        if capi_cad.is_file():
+            sources.append(str(capi_cad))
+        includes.extend(["-I", str(cad_dir / "include"), "-I", str(cad_dir)])
+    if char_dir.is_dir():
+        for name in ("b2m_char_core.cpp", "b2m_char_capi.cpp"):
+            p = char_dir / name
+            if p.is_file():
+                sources.append(str(p))
+        includes.extend(["-I", str(char_dir)])
+    if not sources:
+        return None
+
+    if os.name == "nt":
+        lib_name = "banana2mesh_core.dll"
+    elif sys.platform == "darwin":
+        lib_name = "libbanana2mesh_core.dylib"
+    else:
+        lib_name = "libbanana2mesh_core.so"
+    out_lib = root / "cpp" / lib_name
+
+    cmd = [exe, "-O2", "-std=c++20", "-shared", "-DB2M_BUILD"]
+    if os.name != "nt":
+        cmd.append("-fPIC")
+    cmd.extend(includes)
+    cmd.extend(sources)
+    cmd.extend(["-o", str(out_lib)])
+
+    t0 = time.perf_counter()
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    elapsed = round(time.perf_counter() - t0, 3)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Native core library compilation ({kind}) failed (exit {proc.returncode}):\n"
+            f"{proc.stderr or proc.stdout}"
+        )
+    # Clean up optional MSVC/Clang import-lib clutter next to DLL if produced
+    for ext in (".exp", ".lib"):
+        side = out_lib.with_suffix(ext)
+        if side.is_file():
+            try:
+                side.unlink()
+            except OSError:
+                pass
+
+    return {
+        "core_library": str(out_lib),
+        "core_sources": len(sources),
+        "core_elapsed_sec": elapsed,
+    }
+
+
 def build_cpp(
     repo_root: Optional[Path] = None,
     compiler: Optional[str] = None,
+    build_core: bool = True,
 ) -> Dict[str, Any]:
-    """Compile cpp/banana2mesh.cpp using g++, clang++, or CMake."""
+    """Compile cpp/banana2mesh.cpp and the unified C++20 native core library (CAD + Character)."""
     root = repo_root or find_repo_root()
     src = root / "cpp" / "banana2mesh.cpp"
     if not src.is_file():
@@ -258,16 +326,24 @@ def build_cpp(
             proc = subprocess.run(fallback_cmd, capture_output=True, text=True)
             used_cmd = fallback_cmd
 
-        elapsed = round(time.perf_counter() - t0, 3)
         if proc.returncode != 0:
             raise RuntimeError(
                 f"Compilation with {kind} failed (exit {proc.returncode}):\n{proc.stderr or proc.stdout}"
             )
+
+        core_info: Dict[str, Any] = {}
+        if build_core:
+            built_core = _build_native_core(root, kind, exe)
+            if built_core:
+                core_info = built_core
+
+        elapsed = round(time.perf_counter() - t0, 3)
         return {
             "ok": True,
             "compiler": kind,
             "compiler_path": exe,
             "binary": str(out_bin),
+            **core_info,
             "elapsed_sec": elapsed,
             "command": used_cmd,
             "stdout": proc.stdout,

@@ -1,8 +1,6 @@
-# Banana2Mesh - Use Gemini Nano Banana to create 3D assets
+# Banana2Mesh v1.0 — Hybrid Procedural CAD, Parametric Character & Gemini Nano Banana 3D Studio
 
-**No GPU. No 3D AI model required.** Turn text prompts into `.glb` and `.obj` 3D meshes using Gemini Nano Banana 3 and a fast deterministic C++20 engine.
-
-Banana2Mesh asks a 2D image model (like **Google Gemini Nano Banana 3**) for aligned orthographic views (**Albedo**, **Normal Map**, **Depth Map**) and turns them into a watertight, **UV-textured, tangent-space normal-mapped** 3D mesh on your CPU in ~2–3 seconds using a standalone C++20 engine (Surface Nets + IRLS Gauss-Newton silhouette/MVS refinement + harmonic occlusion inpainting + native glTF 2.0 PNG atlas baking).
+**No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core** (Surface Nets + Procedural CAD/CSG + Parametric Character & Garment AutoFit), **Gemini Nano Banana 3** multi-view synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
 
 | Samurai Katana (`ultra-4k`, $0.34) | Katana Dragon Tsuba Closeup (`3.8×` Top/Bottom) | Samurai Kabuto Helmet (`ultra-4k`, $0.34) | Ornate Broadsword (`standard`, $0.15) |
 | :---: | :---: | :---: | :---: |
@@ -12,17 +10,61 @@ Banana2Mesh asks a 2D image model (like **Google Gemini Nano Banana 3**) for ali
 
 ---
 
+## New in v1.0: Hybrid CAD, Parametric Character & Guide-to-Asset Studio
+
+Combine **exact C++20 procedural geometry** (`$0`) with **pixel-locked Nano Banana 3 PBR painting** and **direct UV projection** (zero voxelization loss):
+
+| Hybrid 4K Valkyrie (`hybrid character`, $0.34) | Hybrid 4K Face & Armor Closeup (`4view_head`) | C++20 CAD + CSG Lantern (`$0`) | Hybrid CAD → PBR Lantern (`$0.10`) |
+| :---: | :---: | :---: | :---: |
+| ![Hybrid 4K Valkyrie](assets/hybrid_character_4k_preview.png) | ![Hybrid 4K Valkyrie Face](assets/hybrid_character_4k_face.png) | ![CAD Weapon & CSG Demo](assets/cad_demo_preview.png) | ![Hybrid Guided Asset](assets/hybrid_guided_preview.png) |
+
+*(Pure parametric zero-cost mannequin preview: [Parametric Character Studio](assets/parametric_char_preview.png).)*
+
+- **2-Pass Hybrid Parametric + 4K Nano Banana Character Studio (`banana2mesh hybrid character`, ~$0.34)**: Combines exact C++20 parametric anatomy (`separate_head=True`, 5-finger hands, 12 mm `SpatialBodyGrid` zero-penetration AutoFit, exact `rig_profile.json`) with a pixel-locked **`4view_horiz`** full-body Albedo + Normal pass, a dedicated **`4view_head`** 4K super-resolution portrait pass, zero-fold angle-based UVs (`flipped_uv_tris = 0`), depth + grazing-angle cross-part occluder guards, and transferred smooth-ellipsoid face normals — **3× cheaper than pure-AI 3-part character generation** with zero silhouette or finger distortion. → [Hybrid Guide Workflow](docs/hybrid-guide-workflow.md)
+
+- **Zero-Dep C++20 CAD & 5-Mode CSG Kernel (`b2m.cad` / `banana2mesh cad`)**: Exact primitives (`box`, `sphere`, `cylinder`, `capsule`, `torus`, `extrude`, `revolve`, `sweep`, `blade_profile`, `crystal`, `text`), 5 boolean engines (`auto`, `exact_bsp`, `arrangements`, `dual_contour`, `sdf_blend`), 4 dihedral-angle-aware SDF fillets (`rolling_ball`, `chamfer`, `c2_quintic`, `poly_smin`), space deformers (`twist`, `taper`, `bend`), procedural displacement, and Hermite QEF remeshing — all watertight (`is_closed == True`, `defect_edges == 0`). → [CAD Kernel Guide](docs/cad-kernel.md)
+- **Parametric Character Engine & `SpatialBodyGrid` AutoFit (`b2m.character` / `banana2mesh char`)**: 9-slider `BodyParams` (`female_anime`, `male_heroic`, `stylized_chibi`), 8 sculpted hairstyles, 7 layered outfit sets, 5 wing presets, transferred smooth-ellipsoid face normals, exact `rig_profile` JSON joint hierarchy, and universal zero-penetration garment `auto_fit_garment` (`min_clearance_mm`). → [Parametric Character Guide](docs/parametric-character.md)
+- **Two-Way Hybrid AI ↔ CAD Bridge (`b2m.hybrid` / `banana2mesh hybrid`)**: Render pixel-registered 4-view/6-view Clay, Normal, Depth & Mask guides from any mesh, condition Nano Banana 3 with zero silhouette drift, and either bake PBR Albedo + Tangent-Space Normals directly onto the mesh's UV atlas (`mode="project"`) or carve 3D relief onto the locked silhouette via Surface Nets (`mode="fuse"`). → [Hybrid Guide Workflow](docs/hybrid-guide-workflow.md)
+- **Unified Fluent Python SDK (`import banana2mesh as b2m`)**: Chainable `b2m.Mesh`, `b2m.Scene`, and `b2m.Studio` APIs tying CAD, parametric characters, hybrid projection, and all 19 mesh post-processing operations together. → [Python SDK Guide](docs/python-sdk.md)
+
+```python
+import banana2mesh as b2m
+
+# 1. Exact C++20 CAD + Rolling-Ball Fillet ($0)
+guard = b2m.cad.box(0.24, 0.025, 0.06, bevel=0.005).smooth_union(
+    b2m.cad.cylinder(0.03, 0.025, 0.06, segs=32), radius=0.01, fillet="rolling_ball"
+)
+
+# 2. Parametric Character + Zero-Penetration AutoFit ($0)
+char_scene, rig = b2m.character.build_character(
+    b2m.BodyParams.female_anime(), hair="high_ponytail", outfit="valkyrie_armor", wings="feathered_angel"
+)
+
+# 3. Pixel-Locked Hybrid Guide Rendering + AI Painting (dry_run=True previews at $0)
+scene = b2m.Scene(char_scene)
+guides = scene.render_guides("output/guides", layout="6view", tile_res=512)
+plan = scene.paint_with_ai("ivory and rose-gold valkyrie plate", "output/valkyrie_pbr", mode="project", dry_run=True)
+```
+
+> **Documentation & Runnable Examples:** Browse the full [v1.0 Documentation](docs/index.md) ([Python SDK](docs/python-sdk.md), [CAD Kernel](docs/cad-kernel.md), [Parametric Character](docs/parametric-character.md), [Hybrid Workflow](docs/hybrid-guide-workflow.md), [Mesh Toolkit](docs/mesh-toolkit.md), [CLI Reference](docs/cli-reference.md)) and run the zero-cost scripts in [`examples/`](examples/):
+> - [`examples/01_cad_weapon_assembly.py`](examples/01_cad_weapon_assembly.py)
+> - [`examples/02_parametric_character_studio.py`](examples/02_parametric_character_studio.py)
+> - [`examples/03_hybrid_guide_and_polish.py`](examples/03_hybrid_guide_and_polish.py)
+
+---
+
 ## Quickstart (3 Steps)
 
-### 1. Install & Build the C++20 Engine
+### 1. Install & Build the C++20 Engine + Native Core Library
 ```bash
 git clone https://github.com/eceyener/banana2mesh.git
 cd banana2mesh
 uv sync
 uv run banana2mesh build-cpp
 ```
+This compiles both `cpp/banana2mesh` (Surface Nets reconstructor) and `cpp/banana2mesh_core` (CAD/CSG + Parametric Character C11 shared library).
 
-### 2. Save Your Gemini API Key (Stored in OS Keyring)
+### 2. Save Your Gemini API Key (Stored in OS Keyring — Optional for `$0` CAD/Character Modes)
 ```bash
 uv run banana2mesh auth set gemini
 ```
@@ -30,16 +72,22 @@ uv run banana2mesh auth set gemini
 
 ### 3. Create a 3D Asset
 ```bash
+# Pure Text-to-3D via Nano Banana 3 + C++20 Surface Nets
 uv run banana2mesh gen "a stylized medieval knight steel helmet with bronze trim"
+
+# Or $0 Procedural CAD / Parametric Character / 2-Pass Hybrid 4K Character
+uv run banana2mesh char mannequin --preset female_anime --hair high_ponytail --outfit valkyrie_armor -o valkyrie.glb --json
+uv run banana2mesh hybrid character "stylized anime Celestial Valkyrie knight girl with sapphire eyes and ivory-gold armor" \
+  --preset female_anime --hair braided_long --outfit valkyrie_armor --crown --quality ultra-4k --out ./output/valkyrie_4k --dry-run --json
 ```
 
-That's it! In ~45–60 seconds you get `asset.glb` (ready for Blender, Unity, Godot, Three.js, Windows 3D Viewer) and `asset.obj` in `./output/<asset_name>/`.
+In ~45–60 seconds (or `<1s` for CAD/parametric modes) you get `asset.glb` (ready for Blender, Unity, Godot, Three.js, Windows 3D Viewer) and `asset.obj`.
 
 ---
 
 ## Budget & Quality Presets
 
-Pick how much you want to spend per 3D asset (all presets keep spatial thinking enabled):
+Pick how much you want to spend per AI-generated 3D asset (all presets keep spatial thinking enabled; CAD, parametric character, AutoFit, guides, UV projection, and `mesh` post-processing are always `$0`):
 
 | Preset | Resolution | Thinking | Views | API Calls | Est. Cost | Best For |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
@@ -61,9 +109,9 @@ uv run banana2mesh reconstruct --albedo output/knight_helmet/albedo.png \
 
 ---
 
-## Modular 3-Part Character Mode (`gen-character`)
+## Modular 3-Part AI Character Mode (`gen-character`)
 
-Build stylized characters without hair or clothing occlusion by generating separate **`base`**, **`hair`**, and **`outfit`** meshes via chroma-key mannequin alignment, baking per-part **2K/3K UV albedo + tangent-space normal maps**, and merging them into a single multi-node `.glb`:
+Build stylized AI characters without hair or clothing occlusion by generating separate **`base`**, **`hair`**, and **`outfit`** meshes via chroma-key mannequin alignment, baking per-part **2K/3K UV albedo + tangent-space normal maps**, and merging them into a single multi-node `.glb`:
 
 | Astral Knight (`ultra-4k`, $1.02) | Shrine Swordmaiden (`ultra-4k`, $1.02) | 5-Finger Glove Detail (`ultra-4k` Textured + Clay) | Adventurer Girl (`standard`, $0.45) |
 | :---: | :---: | :---: | :---: |
@@ -74,13 +122,13 @@ uv run banana2mesh gen-character "stylized anime RPG adventurer girl" --preset s
 # Or 4K hero character with high spatial thinking + 3K baked UV albedo & normal maps:
 uv run banana2mesh gen-character "stylized anime astral knight girl" --preset ultra-4k
 ```
-Each part is reconstructed independently (~3× preset cost) as named glTF nodes (`base`, `hair`, `outfit`) with dedicated PBR materials you can toggle on/off in Banana2Mesh Studio, Blender, Unity, or Godot.
+Each part is reconstructed independently (~3× preset cost) as named glTF nodes (`base`, `hair`, `outfit`) with dedicated PBR materials you can toggle on/off in Banana2Mesh Studio, Blender, Unity, or Godot — or auto-fit onto any parametric body via `banana2mesh char autofit`.
 
 ---
 
 ## Agent-First 3D Post-Processing Toolkit (`banana2mesh mesh`)
 
-Inspect, render, clean, sculpt, retopologize, unwrap/rebake UVs, and repair `.glb` / `.obj` assets directly from the CLI on CPU (zero GPU or Blender required) with full `--json` contracts and UV-seam-safe canonical geometry:
+19 CPU-only subcommands to inspect, render, clean, sculpt, retopologize, unwrap/rebake UVs, and repair `.glb` / `.obj` assets directly from the CLI or Python SDK with full `--json` contracts and UV-seam-safe canonical geometry ([full reference](docs/mesh-toolkit.md)):
 
 | Command | What It Does |
 | :--- | :--- |
@@ -96,15 +144,6 @@ Inspect, render, clean, sculpt, retopologize, unwrap/rebake UVs, and repair `.gl
 | `mesh uv` | `inspect`, angle-based `unwrap`, and `repack` with **world-space-consistent PBR Albedo + Tangent-Space Normal rebaking** |
 | `mesh texture` / `material` | PBR metallic/roughness tuning, PNG export/swap, normal-strength scaling, and **3D-region harmonic UV texture inpainting** |
 | `mesh split` / `merge` / `convert` / `pipeline` | Multi-part GLB split/merge, GLB↔OBJ conversion, and single-pass JSON recipe batching |
-
-```bash
-# Inspect, render with 3D coordinate rulers, heal a 3D spot, decimate to 24k tris, and re-unwrap UVs:
-uv run banana2mesh mesh inspect output/samurai_katana_4k/asset.glb --json
-uv run banana2mesh mesh render output/samurai_katana_4k/asset.glb --mode closeup --focus-region bottom --annotate -o rulers.png
-uv run banana2mesh mesh texture output/samurai_katana_4k/asset.glb --inpaint-region --box 0.03,-0.91,-0.03,0.07,-0.88,0.03 -o healed.glb
-uv run banana2mesh mesh retopo healed.glb --target-quads 28000 --all-quad -o allquad.glb --quad-obj allquad.obj
-uv run banana2mesh mesh uv unwrap healed.glb --angle-threshold 48 --tex-size 2048 -o clean_uv.glb
-```
 
 ---
 
@@ -139,11 +178,11 @@ Then open **Banana2Mesh Studio** directly in Antigravity's side pane (`sidecar:/
    cd banana2mesh
    uv sync
    ```
-2. **Build the native C++20 Surface Nets binary:**
+2. **Build the native C++20 Surface Nets binary & Core library (CAD + Character):**
    ```bash
    uv run banana2mesh build-cpp
    ```
-   Verify `cpp/banana2mesh.exe` (Windows) or `cpp/banana2mesh` (macOS/Linux) exists and runs `uv run banana2mesh presets --json`.
+   Verify `cpp/banana2mesh.exe` + `cpp/banana2mesh_core.dll` (Windows) or `cpp/banana2mesh` + `cpp/libbanana2mesh_core.so`/`.dylib` (Linux/macOS) exist, and run `uv run python -m unittest discover -s tests -v`.
 3. **Install the Antigravity UI Sidecar + Skill plugin (if `~/.gemini/config/plugins/` exists):**
    - Create a **real directory** at `~/.gemini/config/plugins/banana2mesh/` (**do NOT use a Windows NTFS junction `mklink /J`**, as Antigravity's plugin scanner skips reparse points).
    - Copy `plugin.json`, `skills/banana2mesh/SKILL.md`, `rules/AGENTS.md`, `sidecars/banana2mesh_studio/sidecar.json`, and `sidecars/banana2mesh_studio/run.py` into `~/.gemini/config/plugins/banana2mesh/`.
@@ -170,10 +209,20 @@ Then open **Banana2Mesh Studio** directly in Antigravity's side pane (`sidecar:/
 
 ---
 
-## What Works Best & Current Limitations (v0.4)
+## Testing
 
-- **Great at:** Hero props, helmets, armor, weapons (including slender swords with automatic zoomed/rotated Top & Bottom `viewScale` registration), furniture, pottery, modular stylized characters (with embedded 2K/3K UV albedo + tangent-space normal maps), game-ready quad-retopo & clean UV rebaking.
-- **Current limitations *(planned for future updates)*:** Very thin wispy hair/fur, transparent refractive glass, deeply occluded hollow interiors not visible from the 6 orthographic views, and procedural CAD/parametric hybrid generation (on the v1.0 roadmap).
+Run the full automated `unittest` suite (CAD kernel, 5-mode CSG, 4 fillets, parametric character + AutoFit, hybrid guides & UV projection, mesh toolkit, and CLI `--json` contracts — zero API calls):
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
+
+---
+
+## What Works Best & Current Limitations (v1.0)
+
+- **Great at:** Exact procedural CAD weapons/props/hardware with 5-mode CSG and dihedral fillets, articulated parametric characters with zero-penetration garment AutoFit & `rig_profile` JSON, pixel-locked hybrid AI PBR painting (`mode="project"`) and relief carving (`mode="fuse"`), standalone Text-to-3D props/helmets/weapons, modular 3-part AI characters, 100% all-quad retopology, and clean angle-based UV rebaking.
+- **Current limitations:** Transparent refractive glass, very thin wispy hair/fur in pure text-to-3D mode, and deeply occluded internal cavities not observable from the 6 orthographic views (for hollow mechanical assemblies, model the exact shell with `b2m.cad` and paint it via `hybrid paint --mode project`).
 
 ## License
 

@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional
 from banana2mesh import __version__
 from banana2mesh.auth import auth_status, delete_api_key, set_api_key
 from banana2mesh.character import run_character_generation
+from banana2mesh.cli_studio import register_studio_subparsers
 from banana2mesh.mesh_toolkit.cli_mesh import register_mesh_subparser
 from banana2mesh.presets import DEFAULT_PRESET, PRESETS, get_preset, list_presets
 from banana2mesh.prompts import aspect_for_layout, build_prompt_bundle
@@ -226,6 +227,40 @@ def _emit_json(payload: Dict[str, Any]) -> None:
 
 def _cmd_gen(args: argparse.Namespace) -> int:
     out_dir = Path(args.out) if args.out else (find_repo_root() / "output" / slugify_subject(args.prompt))
+    if getattr(args, "guide_mesh", None):
+        from banana2mesh.hybrid import run_hybrid_guided_generation
+
+        res = run_hybrid_guided_generation(
+            guide_mesh_path=Path(args.guide_mesh),
+            prompt=args.prompt,
+            out_dir=out_dir,
+            mode=args.hybrid_mode,
+            preset_name=args.preset,
+            provider_name=args.provider,
+            model=args.model,
+            layout=args.layout,
+            image_size=args.size,
+            tex_size=int(args.tex_size),
+            grid_res=args.grid,
+            depth_carve=args.depth_carve,
+            dry_run=args.dry_run,
+            quiet=args.json,
+        )
+        if args.json:
+            _emit_json(res)
+            return 0
+        if args.dry_run:
+            cost_lbl = res.get("est_cost_label") or f"${float(res.get('est_cost_usd', 0.0)):.3f} / asset"
+            print(f"Dry-run hybrid guided plan ({res['mode']}) for: {res['subject']}")
+            print(f"  Guide Mesh: {res['guide_mesh']}")
+            print(f"  Preset:     {res['preset']} ({cost_lbl}, {res['api_calls']} API call(s))")
+            print(f"  Output Dir: {res['out_dir']}")
+            return 0
+        print(f"Generated hybrid guided 3D asset ({res['mode']}) in {res['elapsed_sec']}s:")
+        print(f"  GLB:    {res['glb']}")
+        print(f"  OBJ:    {res['obj']}")
+        return 0
+
     res = run_generation(
         subject=args.prompt,
         out_dir=out_dir,
@@ -409,8 +444,10 @@ def _cmd_build_cpp(args: argparse.Namespace) -> int:
     if args.json:
         _emit_json(res)
         return 0
-    print(f"Built C++20 binary in {res['elapsed_sec']}s using {res['compiler']}:")
-    print(f"  Binary: {res['binary']}")
+    print(f"Built C++20 targets in {res['elapsed_sec']}s using {res['compiler']}:")
+    print(f"  Binary:   {res['binary']}")
+    if res.get("core_library"):
+        print(f"  Core Lib: {res['core_library']} ({res.get('core_sources', '?')} sources, {res.get('core_elapsed_sec', '?')}s)")
     return 0
 
 
@@ -436,6 +473,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--albedo", default=None, help="Local albedo PNG (for --provider local).")
     p_gen.add_argument("--normal", default=None, help="Local normal PNG (for --provider local).")
     p_gen.add_argument("--depth", default=None, help="Local depth PNG (for --provider local).")
+    p_gen.add_argument("--guide-mesh", default=None, help="Optional CAD/mannequin .glb/.obj to condition Nano Banana 3 pixel-locked.")
+    p_gen.add_argument("--hybrid-mode", choices=["project", "fuse"], default="project", help="Hybrid guide mode: 'project' (direct UV bake) or 'fuse' (Surface Nets carve).")
+    p_gen.add_argument("--tex-size", type=int, default=2048, help="Projected UV atlas size for --guide-mesh project mode (default: 2048).")
     p_gen.add_argument("--dry-run", action="store_true", help="Print resolved plan & cost estimate without making API calls.")
     p_gen.add_argument("--json", action="store_true", help="Emit strictly valid single-object JSON to stdout.")
     p_gen.set_defaults(func=_cmd_gen)
@@ -497,6 +537,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # mesh (agent-first 3D post-processing & visual diagnostics toolkit)
     register_mesh_subparser(sub)
+
+    # cad, char, hybrid (v1.0 hybrid 3D studio kernels)
+    register_studio_subparsers(sub)
 
     # presets
     p_pre = sub.add_parser("presets", help="List available budget/quality presets.")

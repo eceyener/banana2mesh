@@ -555,3 +555,21 @@ def run_character_generation(
         "part_details": part_results,
         "elapsed_sec": elapsed,
     }
+
+
+# Re-export parametric C++20 character & garment auto-fit APIs so `banana2mesh.character`
+# unifies both modular AI character generation and zero-dep parametric character sculpting
+# without submodule-shadowing conflicts.
+from banana2mesh.character_param import (  # noqa: E402,F401
+    BodyParams,
+    HAIR_STYLE_MAP,
+    HAND_POSE_MAP,
+    OUTFIT_SET_MAP,
+    WING_STYLE_MAP,
+    apply_transferred_face_normals,
+    auto_fit_garment,
+    build_character,
+    build_part,
+    build_rig_profile,
+    list_presets,
+)

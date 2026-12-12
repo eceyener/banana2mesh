@@ -1,0 +1,156 @@
+# Unified CLI Reference (`banana2mesh`)
+
+Every Banana2Mesh CLI command follows a strict **agent-first `--json` contract**:
+- On success (`exit 0`): stdout emits a single valid JSON object containing `"ok": true` plus structured paths, stats, and diagnostics (all progress chatter is suppressed or routed to stderr).
+- On error (`exit 1`, or `130` on interrupt): stdout emits `{"ok": false, "error": "..."}`.
+
+Check installed version:
+```bash
+banana2mesh --version   # banana2mesh 1.0.0
+```
+
+---
+
+## Top-Level Command Groups
+
+| Command | Cost | Summary |
+| :--- | :---: | :--- |
+| `gen` | API / `$0` dry-run | Text-to-3D (or `--guide-mesh` hybrid guided) generation |
+| `gen-character` | API (~3× preset) | Modular multi-part AI character (`base`, `hair`, `outfit`) |
+| `reconstruct` | `$0` | Direct C++20 Surface Nets reconstruction from local PNG sheets |
+| `cad` | `$0` | Native C++20 procedural CAD primitives, 5-mode CSG booleans, deformers, QEF remesh |
+| `char` | `$0` | Native C++20 parametric character, `rig_profile`, transferred face normals, `SpatialBodyGrid` AutoFit |
+| `hybrid` | `$0` / API | Orthographic guide rendering, direct UV projection, and end-to-end guided painting/fusion |
+| `mesh` | `$0` | 19-subcommand CPU inspection, rendering, sculpting, retopo, UV, and texture toolkit |
+| `presets` | `$0` | List budget/quality presets (`draft`, `standard`, `ultra-4k`, `ultra-8k`) |
+| `auth` | `$0` | Manage API keys securely in the OS keyring (`set`, `status`, `delete`) |
+| `serve` | `$0` | Launch local Banana2Mesh Studio 3D web UI (`http://127.0.0.1:8765`) |
+| `build-cpp` | `$0` | Compile both `banana2mesh` (Surface Nets) and `banana2mesh_core` (CAD + Character DLL/SO) |
+
+---
+
+## 1. AI Generation & Offline Reconstruction
+
+```bash
+# Preview prompts & cost ($0)
+banana2mesh gen "stylized bronze crystal lantern" --preset standard --dry-run --json
+
+# Full Text-to-3D generation
+banana2mesh gen "stylized bronze crystal lantern" \
+  --preset standard --provider gemini --out ./output/lantern --json
+
+# Hybrid guide-conditioned generation via `gen`
+banana2mesh gen "damascus steel katana with gold dragon tsuba" \
+  --guide-mesh ./sword_cad.glb --hybrid-mode project --tex-size 2048 \
+  --preset standard --out ./output/katana_hybrid --json
+
+# Modular 3-part AI character
+banana2mesh gen-character "stylized anime astral knight girl" \
+  --preset ultra-4k --parts base,hair,outfit --skip-views top,bottom \
+  --out ./output/astral_knight --json
+
+# Offline C++20 Surface Nets reconstruction ($0)
+banana2mesh reconstruct \
+  --albedo ./albedo.png --normal ./normal.png --depth ./depth.png \
+  --out ./output/recarved --grid 256 --depth-carve 0.35 --layout auto --tex-size 2048 --json
+```
+
+---
+
+## 2. Procedural CAD & CSG (`banana2mesh cad`)
+
+```bash
+# Primitives
+banana2mesh cad box --sx 0.8 --sy 0.4 --sz 0.4 --bevel 0.03 -o box.glb --json
+banana2mesh cad sphere --radius 0.5 --segs 32 --rings 16 -o sphere.glb --json
+banana2mesh cad cylinder --r-bot 0.3 --r-top 0.2 --height 1.0 --segs 32 -o cyl.glb --json
+banana2mesh cad capsule --radius 0.2 --height 1.0 -o cap.glb --json
+banana2mesh cad torus --major-r 0.5 --minor-r 0.14 -o torus.glb --json
+banana2mesh cad crystal --radius 0.5 --seed 42 --planes 14 -o crystal.glb --json
+banana2mesh cad text "FORGE" --height 0.25 --depth 0.05 --stroke 0.03 -o label.glb --json
+
+# 5-Mode CSG Boolean & Dihedral SDF Fillets
+banana2mesh cad boolean box.glb sphere.glb \
+  --op difference --method exact_bsp -o cut.glb --json
+
+banana2mesh cad boolean box.glb sphere.glb \
+  --op union --method sdf_blend --resolution 64 --blend-radius 0.05 --fillet rolling_ball \
+  -o filleted.glb --json
+
+# Analytic Deformers & Hermite QEF Dual-Contouring Remesh
+banana2mesh cad deform box.glb --kind twist --amount 45 --axis y -o twisted.glb --json
+banana2mesh cad remesh-dc cut.glb --resolution 64 --offset 0.01 -o remeshed.glb --json
+```
+
+---
+
+## 3. Parametric Character & AutoFit (`banana2mesh char`)
+
+```bash
+# Inspect all built-in hair, outfit, wing, and body part presets
+banana2mesh char presets --json
+
+# Generate a full parametric character + rig_profile JSON
+banana2mesh char mannequin \
+  --preset female_anime --height 1.76 --waist-ratio 0.92 \
+  --hair high_ponytail --outfit valkyrie_armor --wings feathered_angel \
+  --cape --crown --clearance-mm 12.0 \
+  -o valkyrie.glb --rig-out valkyrie_rig.json --json
+
+# Compute rig_profile JSON only
+banana2mesh char rig-profile --preset male_heroic --height 1.94 --json
+
+# Auto-fit any external/AI garment onto any body mesh with zero penetration
+banana2mesh char autofit \
+  --garment outfit.glb --body body.glb \
+  --clearance-mm 12.0 --relax-iters 12 --stiffness 0.35 --bust-bridge \
+  -o fitted_outfit.glb --json
+
+# Apply transferred smooth-ellipsoid face normals to any head mesh
+banana2mesh char face-normals head.glb --blend 0.85 -o smooth_head.glb --json
+```
+
+---
+
+## 4. Hybrid Guide & Projection (`banana2mesh hybrid`)
+
+```bash
+# Render pixel-locked 4view/6view Clay, Normal, Depth & Mask guides ($0)
+banana2mesh hybrid guides model.glb --out ./guides --layout 6view --tile-res 512 --json
+
+# Direct multi-view UV projection from aligned sheets ($0)
+banana2mesh hybrid project model.glb \
+  --calibration ./guides/guide_calibration.json \
+  --albedo ./albedo.png --normal ./normal.png \
+  --tex-size 2048 -o textured.glb --json
+
+# Full Guide -> Nano Banana 3 -> Direct UV Project / Surface Nets Fuse
+banana2mesh hybrid paint model.glb \
+  "weathered brushed titanium with cobalt enamel accents" \
+  --mode project --preset standard --tex-size 2048 --out ./painted --dry-run --json
+
+# 2-Pass Hybrid Parametric + 4K Nano Banana Character Studio (~$0.34 at ultra-4k)
+banana2mesh hybrid character \
+  "stylized anime Celestial Valkyrie knight girl with sapphire eyes and ivory-gold armor" \
+  --preset female_anime --hair braided_long --outfit valkyrie_armor --crown \
+  --quality ultra-4k --tex-size 2048 --out ./valkyrie_4k --dry-run --json
+```
+
+---
+
+## 5. Mesh Toolkit (`banana2mesh mesh`)
+
+See [Mesh Toolkit Reference](mesh-toolkit.md) for all 19 subcommands (`inspect`, `render`, `probe`, `clean`, `smooth`, `sculpt`, `symmetry`, `clip`, `fill-holes`, `decimate`, `retopo`, `uv`, `transform`, `material`, `texture`, `split`, `merge`, `convert`, `pipeline`).
+
+---
+
+## 6. Presets, Auth, Studio UI & Native Build
+
+```bash
+banana2mesh presets --json
+banana2mesh auth status --json
+banana2mesh auth set gemini
+banana2mesh auth delete gemini
+banana2mesh serve --host 127.0.0.1 --port 8765
+banana2mesh build-cpp --json              # optional: --compiler g++|clang++|cmake
+```

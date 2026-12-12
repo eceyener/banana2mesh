@@ -11,7 +11,15 @@ dist/
 # C++ / CMake build artifacts
 build/
 cpp/*.exe
+cpp/*.dll
+cpp/*.so
+cpp/*.dylib
+cpp/*.lib
+cpp/*.exp
 cpp/banana2mesh
+cpp/core/**/*.dll
+cpp/core/**/*.so
+cpp/core/**/*.dylib
 
 # Generated assets & local experiments
 output/

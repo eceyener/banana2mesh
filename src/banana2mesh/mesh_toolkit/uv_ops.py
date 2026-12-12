@@ -108,7 +108,9 @@ def _segment_angle_charts(
             adj[fb].append(fa)
 
     cos_step = float(np.cos(np.radians(angle_threshold_deg)))
-    cos_cone = float(np.cos(np.radians(min(82.0, angle_threshold_deg * 1.38))))
+    # Anchor strictly to the seed normal as well as the running mean so curved charts
+    # (e.g. face cheek curving into temple) never drift past 90 deg and fold back in planar UV!
+    cos_cone = float(np.cos(np.radians(min(58.0, angle_threshold_deg * 1.2))))
 
     # Seed from largest-area triangles first for broad, clean primary charts
     seed_order = np.argsort(-areas).tolist()
@@ -121,7 +123,8 @@ def _segment_angle_charts(
             continue
         cid = len(chart_normals)
         chart_id[seed] = cid
-        sum_n = fn_u[seed] * max(areas[seed], 1e-10)
+        seed_n = fn_u[seed]
+        sum_n = seed_n * max(areas[seed], 1e-10)
         cnt = 1
         q: deque[int] = deque([seed])
         while q:
@@ -130,7 +133,11 @@ def _segment_angle_charts(
             for nb in adj[cur]:
                 if chart_id[nb] >= 0:
                     continue
-                if float(np.dot(fn_u[cur], fn_u[nb])) >= cos_step and float(np.dot(mean_n, fn_u[nb])) >= cos_cone:
+                if (
+                    float(np.dot(fn_u[cur], fn_u[nb])) >= cos_step
+                    and float(np.dot(mean_n, fn_u[nb])) >= cos_cone
+                    and float(np.dot(seed_n, fn_u[nb])) >= cos_cone
+                ):
                     chart_id[nb] = cid
                     sum_n = sum_n + fn_u[nb] * max(areas[nb], 1e-10)
                     cnt += 1
@@ -139,11 +146,11 @@ def _segment_angle_charts(
         chart_normals.append(mean_n)
         chart_counts.append(cnt)
 
-    # Absorb tiny orphan charts (< min_chart_faces) into their most coplanar neighbor chart
+    # Absorb tiny orphan charts (< min_chart_faces) ONLY if every orphan face stays strictly
+    # front-facing (> 0.45 dot) to the target chart normal (prevents fold-over UV overlaps!)
     if min_chart_faces > 1 and len(chart_normals) > 1:
         small_cids = [c for c, cnt in enumerate(chart_counts) if cnt < min_chart_faces]
         if small_cids:
-            # Map chart -> faces
             c_faces: Dict[int, List[int]] = {}
             for fi, c in enumerate(chart_id.tolist()):
                 if chart_counts[c] < min_chart_faces:
@@ -162,9 +169,45 @@ def _segment_angle_charts(
                             if d > best_dot:
                                 best_dot = d
                                 best_nb_c = nc
-                if best_nb_c >= 0 and best_dot > 0.15:
-                    for fi in flist:
-                        chart_id[fi] = best_nb_c
+                if best_nb_c >= 0 and best_dot > 0.50:
+                    nb_n = chart_normals[best_nb_c]
+                    if all(float(np.dot(fn_u[fi], nb_n)) >= 0.35 for fi in flist):
+                        for fi in flist:
+                            chart_id[fi] = best_nb_c
+
+    # Strict positive-projection invariant: peel off any face whose normal deviates too far
+    # from its chart normal (dot < 0.25) into clean connected sub-charts so planar UVs NEVER fold.
+    for _ in range(3):
+        uniq_tmp, inv_tmp = np.unique(chart_id, return_inverse=True)
+        chart_id = inv_tmp.astype(np.int32)
+        n_tmp = len(uniq_tmp)
+        tmp_n = np.zeros((n_tmp, 3), dtype=np.float64)
+        np.add.at(tmp_n, chart_id, fn_u * np.maximum(areas[:, None], 1e-10))
+        nl_t = np.linalg.norm(tmp_n, axis=1, keepdims=True)
+        ok_t = nl_t[:, 0] > 1e-12
+        tmp_n[ok_t] /= nl_t[ok_t]
+        tmp_n[~ok_t] = np.array([0.0, 1.0, 0.0])
+
+        dots_c = np.sum(fn_u * tmp_n[chart_id], axis=1)
+        bad_faces = np.nonzero(dots_c < 0.25)[0]
+        if len(bad_faces) == 0:
+            break
+        bad_set = set(bad_faces.tolist())
+        next_cid = n_tmp
+        while bad_set:
+            s_fi = next(iter(bad_set))
+            bad_set.remove(s_fi)
+            s_n = fn_u[s_fi]
+            chart_id[s_fi] = next_cid
+            q_b: deque[int] = deque([s_fi])
+            while q_b:
+                cur = q_b.popleft()
+                for nb in adj[cur]:
+                    if nb in bad_set and float(np.dot(s_n, fn_u[nb])) >= 0.50:
+                        bad_set.remove(nb)
+                        chart_id[nb] = next_cid
+                        q_b.append(nb)
+            next_cid += 1
 
     # Compact chart IDs to 0..K-1 and compute final area-weighted chart normals
     uniq, inv = np.unique(chart_id, return_inverse=True)
@@ -510,7 +553,8 @@ def _apply_chart_uvs(
                 lu = (ru - u0_c) * scale
                 lv = (rv - v0_c) * scale
                 if rot:
-                    fu = ox + lv
+                    # Orientation-preserving +90 deg rotation into [ox, ox + h*s] x [oy, oy + w*s]
+                    fu = ox + (sizes[c][1] * scale - lv)
                     fv = oy + lu
                 else:
                     fu = ox + lu
@@ -585,7 +629,7 @@ def unwrap_uv_scene(
                 cv = int(canon[ov])
                 if cv not in d:
                     p = V64[ov]
-                    d[cv] = (float(np.dot(p, t1)), -float(np.dot(p, t2)))
+                    d[cv] = (float(np.dot(p, t1)), float(np.dot(p, t2)))
 
         report.append(
             _apply_chart_uvs(
