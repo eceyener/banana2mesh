@@ -1,6 +1,16 @@
-# Banana2Mesh v1.0 — Hybrid Procedural CAD, Parametric Character & Gemini Nano Banana 3D Studio
+# Banana2Mesh v1.0 — Use Gemini Nano Banana to Create 3D Assets
 
 **No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core** (Surface Nets + Procedural CAD/CSG + Parametric Character & Garment AutoFit), **Gemini Nano Banana 3** multi-view synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
+
+<p align="center">
+  <img src="assets/showcase_turntable.gif" alt="Banana2Mesh v1.0 — 360° PBR & Clay Normal-Relief Showcase (No GPU, No 3D AI Model)" width="100%" />
+</p>
+
+<p align="center">
+  <img src="assets/how_it_works_strip.png" alt="How Banana2Mesh Creates a 4K 3D Character for $0.34" width="100%" />
+</p>
+
+### Pure Text-to-3D Props (`banana2mesh gen`, Surface Nets C++20)
 
 | Samurai Katana (`ultra-4k`, $0.34) | Katana Dragon Tsuba Closeup (`3.8×` Top/Bottom) | Samurai Kabuto Helmet (`ultra-4k`, $0.34) | Ornate Broadsword (`standard`, $0.15) |
 | :---: | :---: | :---: | :---: |
