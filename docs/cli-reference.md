@@ -6,7 +6,7 @@ Every Banana2Mesh CLI command follows a strict **agent-first `--json` contract**
 
 Check installed version:
 ```bash
-banana2mesh --version   # banana2mesh 1.4.0
+banana2mesh --version   # banana2mesh 1.3.0
 ```
 
 ---
@@ -23,9 +23,7 @@ banana2mesh --version   # banana2mesh 1.4.0
 | `hybrid` | `$0` / API | Orthographic guide rendering, direct UV projection, and end-to-end guided painting/fusion |
 | `rig` | `$0` | 50-bone 3-phalanx articulated 5-finger glTF 2.0 auto-rigging, DQS posing, looping animations & palm-socket prop attachment |
 | `physics` | `$0` | C++20 XPBD cloth, cape, skirt & hair physics simulation + posed garment/weapon anti-penetration |
-| `combat` | `$0` | Weapon PCA auto-grip, wrist-aligned palm sockets, analytic 2-bone Arm IK & 7 martial-arts glTF 2.0 combos |
-| `motion` | `$0` / ~$0.05 | Nano Banana 3 Master Keyframe sheets (or offline landmark JSON) → 50-bone 3D IK + Squad spline glTF 2.0 animations |
-| `anim` | `$0` / ~$0.002 | Declarative MotionScript (`.b2m.anim`) DSL, $\mathrm{SO}(3)$ collision validator, glTF 2.0 baker & closed-loop AI script author |
+| `combat` | `$0` | Weapon PCA auto-grip, wrist-aligned palm sockets, pole-safe analytic 2-bone Arm IK & 7 martial-arts glTF 2.0 combos |
 | `mesh` | `$0` | 19-subcommand CPU inspection, rendering, sculpting, retopo, UV, and texture toolkit |
 | `presets` | `$0` | List budget/quality presets (`draft`, `standard`, `ultra-4k`, `ultra-8k`) |
 | `auth` | `$0` | Manage API keys securely in the OS keyring (`set`, `status`, `delete`) |
@@ -227,56 +225,13 @@ See [Weapon Auto-Grip & Combat System](combat-system.md) for full IK math, weapo
 
 ---
 
-## 8. Nano Banana 3 Master Keyframe → 3D Animation (`banana2mesh motion`)
-
-```bash
-# Preview reference render, prompt & cost ($0 dry-run)
-banana2mesh motion keyframe-anim valkyrie.glb "spinning valkyrie high roundhouse kick" \
-  --out-dir ./output/kick --frames 6 --preset standard --dry-run --json
-
-# Live Nano Banana 3 Master Keyframe Sheet -> 50-Bone 3D glTF 2.0 Animation (~$0.05)
-banana2mesh motion keyframe-anim valkyrie.glb "spinning valkyrie high roundhouse kick" \
-  --out-dir ./output/kick --frames 6 --preset standard -o ./output/kick/valkyrie_kick.glb --json
-
-# Offline $0 50-bone IK + Squad spline fit from existing/authored landmarks JSON
-banana2mesh motion fit valkyrie.glb --landmarks ./output/kick/extracted_landmarks.json \
-  --duration 2.6 --fps 24 -o ./output/kick/valkyrie_kick.glb --json
-```
-
-See [AI Keyframe Motion & Anti-Penetration](ai-keyframe-motion.md) for full details.
-
----
-
-## 9. Declarative MotionScript (`.b2m.anim`) Engine (`banana2mesh anim`)
-
-```bash
-# List all 5 compile-time biomechanical MotionScript macros ($0)
-banana2mesh anim macros --json
-
-# Validate foot-locking, SO(3) self+weapon collision, deviation & skinned grip ($0)
-banana2mesh anim validate examples/animations/katana_three_hit_kata.b2m.anim \
-  --rig valkyrie.glb --weapon katana_4k.glb --json
-
-# Compile & bake a .b2m.anim script onto a 50-bone character .glb ($0)
-banana2mesh anim bake valkyrie.glb examples/animations/valkyrie_roundhouse_kick.b2m.anim \
-  -o valkyrie_kick.glb --json
-
-# Closed-loop AI MotionScript authoring from prompt or Nano Banana 3 sheet (~$0.002)
-banana2mesh anim ai-author "acrobatic spinning high side kick and crouch landing" \
-  --character valkyrie.glb -o kick_ai.b2m.anim --json
-```
-
-See [MotionScript `.b2m.anim` Engine](motionscript-dsl.md) for full DSL syntax and solver details.
-
----
-
-## 10. Mesh Toolkit (`banana2mesh mesh`)
+## 8. Mesh Toolkit (`banana2mesh mesh`)
 
 See [Mesh Toolkit Reference](mesh-toolkit.md) for all 19 subcommands (`inspect`, `render`, `probe`, `clean`, `smooth`, `sculpt`, `symmetry`, `clip`, `fill-holes`, `decimate`, `retopo`, `uv`, `transform`, `material`, `texture`, `split`, `merge`, `convert`, `pipeline`).
 
 ---
 
-## 8. Presets, Auth, Studio UI & Native Build
+## 9. Presets, Auth, Studio UI & Native Build
 
 ```bash
 banana2mesh presets --json

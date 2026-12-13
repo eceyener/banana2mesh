@@ -1950,10 +1950,8 @@ int32_t resolvePenetration(
         project_all(true);
     }
 
-    // Final 3-sweep hard projection guarantees zero residual penetration even at overlapping capsule junctions
-    for (int fin = 0; fin < 3; ++fin) {
-        if (project_all(false) == 0) break;
-    }
+    // Final hard projection pass guarantees zero residual penetration
+    project_all(false);
 
     int32_t total_displaced = 0;
     for (int32_t i = 0; i < np; ++i) {
@@ -1969,128 +1967,6 @@ int32_t resolvePenetration(
         out_pos[3 * v + 2] = p.z;
     }
     return total_displaced;
-}
-
-// ----------------------------------------------------------------------------
-// Exact Tapered Torso Superellipsoid Implicit SDF (double precision)
-// ----------------------------------------------------------------------------
-
-void evalTorsoSuperellipsoidSdf(
-    const float* pts_local, int32_t n_pts,
-    float rx0, float rz0, float yc, float half_h,
-    float* out_sd,
-    float* out_nrm) {
-    const double Rx0 = std::max<double>(rx0, 1e-4);
-    const double Rz0 = std::max<double>(rz0, 1e-4);
-    const double Yc = static_cast<double>(yc);
-    const double H = std::max<double>(half_h, 1e-4);
-    constexpr double kPi = 3.14159265358979323846;
-
-    auto eval_F_grad = [&](double x, double y, double z, double& gx, double& gy, double& gz) -> double {
-        const double dy = y - Yc;
-        const double normY = std::clamp((dy + H) / (2.0 * H), 0.0, 1.0);
-        const double ang = normY * 0.8 * kPi;
-        const double taper = 0.85 + 0.35 * std::sin(ang);
-        const double dtaper_dy = (normY > 0.0 && normY < 1.0)
-            ? (0.35 * std::cos(ang) * (0.8 * kPi / (2.0 * H)))
-            : 0.0;
-        const double rx = Rx0 * taper;
-        const double rz = Rz0 * taper;
-
-        const double ux = x / rx;
-        const double uz = z / rz;
-        const double uy = dy / H;
-        const double ux2 = ux * ux, uz2 = uz * uz, uy2 = uy * uy;
-        const double f = (ux2 * ux2) + (uz2 * uz2) + (uy2 * uy2 * uy2);
-
-        gx = 4.0 * ux2 * ux / rx;
-        gz = 4.0 * uz2 * uz / rz;
-        const double df_dr_y = -(4.0 * (ux2 * ux2) + 4.0 * (uz2 * uz2)) * (dtaper_dy / taper);
-        gy = (6.0 * uy2 * uy2 * uy / H) + df_dr_y;
-        return f;
-    };
-
-    for (int32_t i = 0; i < n_pts; ++i) {
-        const double px = static_cast<double>(pts_local[3 * i + 0]);
-        const double py = static_cast<double>(pts_local[3 * i + 1]);
-        const double pz = static_cast<double>(pts_local[3 * i + 2]);
-
-        double gx = 0.0, gy = 0.0, gz = 0.0;
-        const double f0 = eval_F_grad(px, py, pz, gx, gy, gz);
-        const bool inside = (f0 < 1.0);
-
-        // Direction from torso center (0, Yc, 0)
-        double vx = px, vy = py - Yc, vz = pz;
-        double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
-        if (vlen < 1e-8) {
-            // Exact center: push cleanly forward +Z
-            out_sd[i] = static_cast<float>(-std::min(Rx0, Rz0) * 0.85);
-            out_nrm[3 * i + 0] = 0.0f;
-            out_nrm[3 * i + 1] = 0.0f;
-            out_nrm[3 * i + 2] = 1.0f;
-            continue;
-        }
-        vx /= vlen; vy /= vlen; vz /= vlen;
-
-        // 24-step radial bisection along ray from (0, Yc, 0) to F = 1
-        double lo = 0.0, hi = std::max(vlen * 2.0, std::max({Rx0, Rz0, H}) * 2.5);
-        for (int expand = 0; expand < 6; ++expand) {
-            double tx, ty, tz;
-            if (eval_F_grad(vx * hi, Yc + vy * hi, vz * hi, tx, ty, tz) >= 1.0) break;
-            hi *= 2.0;
-        }
-        for (int b = 0; b < 24; ++b) {
-            const double mid = 0.5 * (lo + hi);
-            double tx, ty, tz;
-            const double fm = eval_F_grad(vx * mid, Yc + vy * mid, vz * mid, tx, ty, tz);
-            if (fm < 1.0) lo = mid;
-            else hi = mid;
-        }
-        const double r_surf = 0.5 * (lo + hi);
-        double sx = vx * r_surf;
-        double sy = Yc + vy * r_surf;
-        double sz = vz * r_surf;
-
-        // 8 tangential projection steps + 4 Newton retractions for true Euclidean closest surface point
-        for (int it = 0; it < 8; ++it) {
-            double fgx, fgy, fgz;
-            eval_F_grad(sx, sy, sz, fgx, fgy, fgz);
-            const double gn = std::sqrt(fgx * fgx + fgy * fgy + fgz * fgz);
-            if (gn < 1e-10) break;
-            const double nx = fgx / gn, ny = fgy / gn, nz = fgz / gn;
-            const double rx = px - sx, ry = py - sy, rz = pz - sz;
-            const double rn = rx * nx + ry * ny + rz * nz;
-            // Tangential step toward query point
-            sx += 0.65 * (rx - rn * nx);
-            sy += 0.65 * (ry - rn * ny);
-            sz += 0.65 * (rz - rn * nz);
-            // Newton retraction back onto F = 1
-            for (int nr = 0; nr < 4; ++nr) {
-                double n_gx, n_gy, n_gz;
-                const double fn = eval_F_grad(sx, sy, sz, n_gx, n_gy, n_gz);
-                const double g2 = n_gx * n_gx + n_gy * n_gy + n_gz * n_gz;
-                if (g2 < 1e-14 || std::abs(fn - 1.0) < 1e-10) break;
-                const double step = (fn - 1.0) / g2;
-                sx -= n_gx * step;
-                sy -= n_gy * step;
-                sz -= n_gz * step;
-            }
-        }
-
-        double fgx, fgy, fgz;
-        eval_F_grad(sx, sy, sz, fgx, fgy, fgz);
-        const double gn = std::sqrt(fgx * fgx + fgy * fgy + fgz * fgz);
-        double nx = (gn > 1e-10) ? (fgx / gn) : vx;
-        double ny = (gn > 1e-10) ? (fgy / gn) : vy;
-        double nz = (gn > 1e-10) ? (fgz / gn) : vz;
-
-        const double dx = px - sx, dy = py - sy, dz = pz - sz;
-        const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-        out_sd[i] = static_cast<float>(inside ? -dist : dist);
-        out_nrm[3 * i + 0] = static_cast<float>(nx);
-        out_nrm[3 * i + 1] = static_cast<float>(ny);
-        out_nrm[3 * i + 2] = static_cast<float>(nz);
-    }
 }
 
 } // namespace b2m::physics

@@ -59,13 +59,6 @@ int32_t resolvePenetration(
     float stiffness,
     float* out_pos);
 
-// Evaluates exact tapered torso superellipsoid implicit SDF via radial bisection + Newton retraction.
-void evalTorsoSuperellipsoidSdf(
-    const float* pts_local, int32_t n_pts,
-    float rx0, float rz0, float yc, float half_h,
-    float* out_sd,
-    float* out_nrm);
-
 struct DistConstraint {
     uint32_t a = 0;
     uint32_t b = 0;

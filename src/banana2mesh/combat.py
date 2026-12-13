@@ -999,9 +999,13 @@ def solve_arm_ik_2bone(
     except KeyError:
         R_chest = R_sh_w
 
-    default_pole = (0.65, -0.45, -0.55) if sd == "l" else (-0.65, -0.45, -0.55)
-    pole_chest = np.asarray(pole_hint_chest if pole_hint_chest is not None else default_pole, dtype=np.float64)
-    pole_world = _safe_unit(R_chest @ pole_chest, default_pole)
+    default_pole_low = np.array([0.65, -0.55, -0.52] if sd == "l" else [-0.65, -0.55, -0.52], dtype=np.float64)
+    default_pole_high = np.array([0.78, -0.42, 0.46] if sd == "l" else [-0.78, -0.42, 0.46], dtype=np.float64)
+    explicit_pole_world = (
+        _safe_unit(R_chest @ np.asarray(pole_hint_chest, dtype=np.float64), tuple(default_pole_low))
+        if pole_hint_chest is not None
+        else None
+    )
 
     target_palm = np.asarray(target_palm_world, dtype=np.float64).reshape(3)
 
@@ -1014,6 +1018,26 @@ def solve_arm_ik_2bone(
         d_max = L1 + L2 - 0.004
         d = _clamp(d_raw, d_min, d_max)
         T_w = S + d * u_sw
+
+        if explicit_pole_world is not None:
+            pole_world = explicit_pole_world
+        else:
+            # Elevation-adaptive C^2 chest pole: smoothly swings elbow outward-forward
+            # as the arm rises overhead (eliminating the antiparallel overhead pole flip).
+            u_c = R_chest.T @ u_sw
+            t_el = _clamp((float(u_c[1]) - 0.05) / 0.65, 0.0, 1.0)
+            w_el = t_el * t_el * t_el * (t_el * (6.0 * t_el - 15.0) + 10.0)
+            pole_c = (1.0 - w_el) * default_pole_low + w_el * default_pole_high
+            pole_world = _safe_unit(R_chest @ pole_c, tuple(default_pole_low))
+
+        # Smooth near-collinearity guard so pole_perp never whips around a zero crossing
+        col_abs = abs(float(np.dot(pole_world, u_sw)))
+        if col_abs > 0.72:
+            t_col = _clamp((col_abs - 0.72) / 0.24, 0.0, 1.0)
+            w_col = t_col * t_col * t_col * (t_col * (6.0 * t_col - 15.0) + 10.0)
+            alt_c = np.array([1.0 if sd == "l" else -1.0, -0.35, 0.0], dtype=np.float64)
+            alt_w = _safe_unit(R_chest @ alt_c, (1.0 if sd == "l" else -1.0, 0.0, 0.0))
+            pole_world = _safe_unit((1.0 - w_col) * pole_world + w_col * alt_w, tuple(default_pole_low))
 
         pole_p = pole_world - u_sw * float(np.dot(pole_world, u_sw))
         if float(np.linalg.norm(pole_p)) < 1e-5:
@@ -1076,9 +1100,16 @@ def solve_arm_ik_2bone(
             E, T_w, R_upper_w, R_forearm_w = _solve_2bone_for_wrist(target_wrist)
             forearm_dir = _safe_unit(T_w - E, u2_bind)
             # In bind pose: left -u_in = cross(u_z, fdir); right -u_in = cross(fdir, u_z)
-            tx_nat = np.cross(ty, forearm_dir) if sd == "l" else np.cross(forearm_dir, ty)
-            if float(np.linalg.norm(tx_nat)) < 1e-4:
-                tx_nat = init_out
+            tx_cross = np.cross(ty, forearm_dir) if sd == "l" else np.cross(forearm_dir, ty)
+            c_norm = float(np.linalg.norm(tx_cross))
+            if c_norm < 0.35:
+                # Smoothly blend with chest outward hint when forearm aligns with grip axis
+                t_c = _clamp(c_norm / 0.35, 0.0, 1.0)
+                w_c = t_c * t_c * (3.0 - 2.0 * t_c)
+                tx_u = tx_cross / max(c_norm, 1e-8) if c_norm > 1e-6 else init_out
+                tx_nat = w_c * tx_u + (1.0 - w_c) * init_out
+            else:
+                tx_nat = tx_cross
             R_hand_w = _build_hand_rot_from_axes(ty, tx_nat)
         # Final exact wrist solve locked to final R_hand_w
         target_wrist = target_palm - R_hand_w @ pocket_local

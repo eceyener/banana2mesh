@@ -285,31 +285,4 @@ B2M_API int32_t b2m_phys_resolve_penetration(
     }
 }
 
-B2M_API int32_t b2m_anim_eval_torso_sdf(
-    const float* pts_local, int32_t n_pts,
-    float rx0, float rz0, float yc, float half_h,
-    float* out_sd,
-    float* out_nrm) {
-    clear_error();
-    if (!pts_local || !out_sd || !out_nrm) {
-        set_error("b2m_anim_eval_torso_sdf: NULL pointer argument");
-        return -1;
-    }
-    if (n_pts <= 0 || rx0 <= 1e-4f || rz0 <= 1e-4f || half_h <= 1e-4f) {
-        set_error("b2m_anim_eval_torso_sdf: invalid dimensions or n_pts");
-        return -1;
-    }
-    try {
-        b2m::physics::evalTorsoSuperellipsoidSdf(
-            pts_local, n_pts, rx0, rz0, yc, half_h, out_sd, out_nrm);
-        return 0;
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return -2;
-    } catch (...) {
-        set_error("Unknown exception in b2m_anim_eval_torso_sdf");
-        return -3;
-    }
-}
-
 } // extern "C"

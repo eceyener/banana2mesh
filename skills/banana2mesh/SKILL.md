@@ -1,9 +1,9 @@
 ---
 name: banana2mesh
-description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 50-bone 3-phalanx sculpted hands & glTF 2.0 auto-rigging, C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip / 2-hand Arm IK martial-arts combat animations, declarative MotionScript (.b2m.anim) biomechanical animations with SO(3) collision certification, or pixel-locked hybrid guides with zero GPU using the banana2mesh v1.4 CLI and Python SDK.
+description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 50-bone 3-phalanx sculpted hands & glTF 2.0 auto-rigging, C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip / pole-safe 2-hand Arm IK martial-arts combat animations, or pixel-locked hybrid guides with zero GPU using the banana2mesh v1.3 CLI and Python SDK.
 ---
 
-# Banana2Mesh v1.4 Agent Skill
+# Banana2Mesh v1.3 Agent Skill
 
 Use `banana2mesh` to create, assemble, paint, inspect, sculpt, retopologize, and export watertight, UV-textured, tangent-space normal-mapped 3D assets on any CPU-only machine. All CLI commands support `--json` for deterministic machine parsing.
 
@@ -206,46 +206,7 @@ banana2mesh combat equip valkyrie.glb katana_4k.glb \
   --weapon-type katana --pose combat_idle_stance --two-hand-ik -o valkyrie_chudan.glb --json
 ```
 
-## 11. Nano Banana 3 Master Keyframe → 3D Skeletal Animation (`banana2mesh motion`)
-
-Generate arbitrary 50-bone glTF 2.0 animations from Nano Banana 3 Master Keyframe Action Sheets (`~$0.05`/motion, zero GPU) or fit offline landmark JSON (`$0`) via closed-form 2-bone limb IK, foreshortening depth recovery, and Shoemake Squad cubic quaternion splines:
-
-```bash
-# Preview prompt & cost ($0 dry-run)
-banana2mesh motion keyframe-anim valkyrie.glb "spinning valkyrie high roundhouse kick" \
-  --out-dir ./output/kick --frames 6 --preset standard --dry-run --json
-
-# Live Master Keyframe -> 50-Bone 3D glTF 2.0 Animation (~$0.05)
-banana2mesh motion keyframe-anim valkyrie.glb "spinning valkyrie high roundhouse kick" \
-  --out-dir ./output/kick --frames 6 --preset standard -o ./output/kick/valkyrie_kick.glb --json
-
-# Offline $0 fit from landmarks JSON
-banana2mesh motion fit valkyrie.glb --landmarks ./output/kick/extracted_landmarks.json \
-  --duration 2.6 --fps 24 -o ./output/kick/valkyrie_kick.glb --json
-```
-
-## 12. Declarative MotionScript (`.b2m.anim`) Biomechanical Engine (`banana2mesh anim`)
-
-Author, validate, and bake continuous seconds-based `.b2m.anim` scripts with $C^2$ quintic easing, 0.00 mm foot-locking, multi-layer $\mathrm{SO}(3)$ self & weapon collision (`strict`/`auto`/`flex`), 19-station skinned finger-wrap (`≤ 0.25 mm`), unlagged femur skirt flare, and closed-loop AI script authoring (`ai-author`):
-
-```bash
-# List compile-time biomechanical macros ($0)
-banana2mesh anim macros --json
-
-# Validate foot-lock, SO(3) collision & skinned grip ($0)
-banana2mesh anim validate examples/animations/katana_three_hit_kata.b2m.anim \
-  --rig valkyrie.glb --weapon katana_4k.glb --json
-
-# Bake .b2m.anim onto a 50-bone character .glb ($0)
-banana2mesh anim bake valkyrie.glb examples/animations/valkyrie_roundhouse_kick.b2m.anim \
-  -o valkyrie_kick.glb --json
-
-# Closed-loop AI MotionScript authoring (~$0.002)
-banana2mesh anim ai-author "spinning high side kick and superhero crouch landing" \
-  --character valkyrie.glb -o kick_ai.b2m.anim --json
-```
-
-## 13. Offline Surface Nets Reconstruction ($0)
+## 11. Offline Surface Nets Reconstruction ($0)
 
 ```bash
 banana2mesh reconstruct \
@@ -253,7 +214,7 @@ banana2mesh reconstruct \
   --out ./output/recarved --grid 256 --depth-carve 0.35 --tex-size 2048 --json
 ```
 
-## 11. Agent-First 3D Mesh Post-Processing (`banana2mesh mesh`, 19 Subcommands, $0)
+## 12. Agent-First 3D Mesh Post-Processing (`banana2mesh mesh`, 19 Subcommands, $0)
 
 **Recommended Agent Loop (`Inspect → Render(--annotate) → Repair → Retopo/UV → Verify`):**
 
