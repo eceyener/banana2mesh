@@ -151,24 +151,23 @@ banana2mesh gen "damascus steel katana blade with hammered bronze dragon guard" 
   --out ./out_hybrid --dry-run --json
 ```
 
-## 8. Humanoid glTF 2.0 Rigging, DQS Posing & Prop Sockets (`banana2mesh rig`, $0)
+## 8. Humanoid glTF 2.0 40-Bone Rigging, Hand Poses & Prop Sockets (`banana2mesh rig`, $0)
 
-Auto-rig any parametric or humanoid character `.glb` with a 20-bone glTF 2.0 skeleton (`JOINTS_0`/`WEIGHTS_0` + spec-compliant `skins` & looping `animations`), pose via Dual-Quaternion Skinning (DQS), and attach CAD weapons or gravity-aligned lanterns to bone sockets:
+Auto-rig any parametric or humanoid character `.glb` with a **40-bone articulated 5-finger glTF 2.0 skeleton** (`JOINTS_0`/`WEIGHTS_0` + spec-compliant `skins`, **8 hand poses**, and **5 looping animations**), pose via Dual-Quaternion Skinning (DQS), refine sword grip/blade proportions (`--refine-sword`), and lock props into anatomical palm sockets (`palm_blade`, `palm_ring`):
 
 ```bash
-# List 6 hero poses (bind, hero_idle, sword_ready, lantern_hold, valkyrie_hover, dramatic_turn),
-# 3 looping animations (idle_breathe, hero_turn, walk_cycle), and 20 humanoid bones
+# List 6 hero poses, 8 hand poses, 5 animations (incl. sword_flourish, hand_gesture), sockets, and 40 bones
 banana2mesh rig poses --json
 
-# Auto-rig + embed looping glTF 2.0 animations (optional --pose sword_ready to bake a static DQS pose)
+# Auto-rig + embed looping glTF 2.0 animations (optional --pose / --hand-l / --hand-r)
 banana2mesh rig auto valkyrie.glb --rig-profile valkyrie_rig.json \
-  --anim idle_breathe,walk_cycle -o valkyrie_rigged.glb --json
+  --anim idle_breathe,walk_cycle,sword_flourish,hand_gesture -o valkyrie_rigged.glb --json
 
-# Attach a weapon or hanging lantern to a bone socket (--pivot snaps grip; --hang keeps +Y gravity-aligned)
-banana2mesh rig attach valkyrie_rigged.glb sword.glb \
-  --bone hand_r --pose sword_ready --pivot 0,-0.11,0 --euler 78,0,12 -o valkyrie_sword.glb --json
+# Attach a refined katana into the curled 5-finger palm_blade socket, or a lantern into palm_ring
+banana2mesh rig attach valkyrie_rigged.glb katana_4k.glb \
+  --bone hand_r --socket palm_blade --refine-sword --blade-length 1.12 --pose sword_ready -o valkyrie_sword.glb --json
 banana2mesh rig attach valkyrie_rigged.glb lantern.glb \
-  --bone hand_r --pose lantern_hold --pivot 0,0.22,0 --hang -o valkyrie_lantern.glb --json
+  --bone hand_r --socket palm_ring --pose lantern_hold --pivot 0,0.72,0 --scale 0.28 -o valkyrie_lantern.glb --json
 ```
 
 ## 9. C++20 XPBD Cloth & Hair Physics (`banana2mesh physics`, $0)
@@ -179,11 +178,11 @@ Simulate wind-driven capes, pleated skirts, ribbons, and stylized hair around 17
 # List all 6 material presets (silk_cape, heavy_cloak, pleated_skirt, anime_hair, ribbon, leather_strap)
 banana2mesh physics presets --json
 
-# Pose via DQS + run XPBD wind simulation + optional prop attachment in one command
+# Pose via DQS + run XPBD wind simulation + refined katana palm_blade attachment in one command
 banana2mesh physics simulate valkyrie.glb --rig-profile valkyrie_rig.json \
-  --pose sword_ready --wind 3.4,0.35,-1.1 --steps 75 \
+  --pose sword_ready --wind 3.6,0.35,-1.2 --steps 80 \
   --hair-preset anime_hair --cloth-preset silk_cape --skirt-preset pleated_skirt \
-  --prop sword.glb --prop-bone hand_r --prop-pivot 0,-0.11,0 --prop-euler 78,0,12 \
+  --prop katana_4k.glb --prop-bone hand_r --prop-socket palm_blade --refine-sword --blade-length 1.12 \
   -o valkyrie_sword_wind.glb --json
 ```
 

@@ -85,15 +85,15 @@ class TestGltfSkinningAndAnimations(unittest.TestCase):
             glb_path = Path(td) / "valkyrie_rigged.glb"
             save_info = save_mesh(scene, glb_path)
             self.assertTrue(glb_path.is_file())
-            self.assertEqual(save_info["joints"], 20)
+            self.assertEqual(save_info["joints"], 40)
             self.assertEqual(save_info["animations"], 2)
 
             # 1. Reload via load_mesh and validate skeleton, weights, and animations
             reloaded = load_mesh(glb_path)
             self.assertIsNotNone(reloaded.skeleton)
             assert reloaded.skeleton is not None
-            self.assertEqual(len(reloaded.skeleton.joints), 20)
-            self.assertEqual(reloaded.skeleton.inverse_bind_matrices.shape, (20, 4, 4))
+            self.assertEqual(len(reloaded.skeleton.joints), 40)
+            self.assertEqual(reloaded.skeleton.inverse_bind_matrices.shape, (40, 4, 4))
             self.assertEqual([j.name for j in reloaded.skeleton.joints], list(b2m.rig.BONE_NAMES))
 
             for part in reloaded.parts:
@@ -106,7 +106,7 @@ class TestGltfSkinningAndAnimations(unittest.TestCase):
                 self.assertEqual(part.JOINTS.dtype, np.uint16)
                 self.assertEqual(part.WEIGHTS.shape, (nv, 4))
                 self.assertEqual(part.WEIGHTS.dtype, np.float32)
-                self.assertTrue(np.all(part.JOINTS < 20))
+                self.assertTrue(np.all(part.JOINTS < 40))
                 w_sums = np.sum(part.WEIGHTS, axis=1)
                 self.assertTrue(
                     np.allclose(w_sums, 1.0, atol=1e-4),
@@ -235,7 +235,7 @@ class TestPosingAndPropSockets(unittest.TestCase):
         world_mats, _ = b2m.rig.compute_world_bone_matrices(scene.skeleton, pose="sword_ready")
         jd = scene.skeleton.joints[bone_idx]
         bone_vec = np.array(jd.world_tail, dtype=np.float64) - np.array(jd.world_head, dtype=np.float64)
-        palm_local = np.array([*(0.45 * bone_vec), 1.0], dtype=np.float64)
+        palm_local = np.array([*(0.75 * bone_vec), 1.0], dtype=np.float64)
         expected_grip = (world_mats[bone_idx].astype(np.float64) @ palm_local)[:3]
 
         # Under world_up_align=True with identity local_euler_deg & scale=1.0,
@@ -387,9 +387,11 @@ class TestRigPhysicsCliAndSdk(unittest.TestCase):
         poses_data = json.loads(r_poses.stdout)
         self.assertTrue(poses_data["ok"])
         self.assertEqual(len(poses_data["poses"]), 6)
-        self.assertEqual(len(poses_data["bones"]), 20)
+        self.assertEqual(len(poses_data["hand_poses"]), 8)
+        self.assertEqual(len(poses_data["bones"]), 40)
         self.assertIn("sword_ready", poses_data["poses"])
-        self.assertIn("idle_breathe", poses_data["animations"])
+        self.assertIn("sword_flourish", poses_data["animations"])
+        self.assertIn("hand_gesture", poses_data["animations"])
 
         r_presets = _run_cli("physics", "presets", "--json")
         self.assertEqual(r_presets.returncode, 0, r_presets.stderr + r_presets.stdout)
@@ -420,7 +422,7 @@ class TestRigPhysicsCliAndSdk(unittest.TestCase):
             self.assertEqual(r_auto.returncode, 0, r_auto.stderr + r_auto.stdout)
             auto_data = json.loads(r_auto.stdout)
             self.assertTrue(auto_data["ok"])
-            self.assertEqual(auto_data["joints"], 20)
+            self.assertEqual(auto_data["joints"], 40)
             self.assertEqual(auto_data["animations"], ["idle_breathe"])
             self.assertTrue(rigged_glb.is_file())
 
@@ -474,6 +476,51 @@ class TestRigPhysicsCliAndSdk(unittest.TestCase):
         self.assertIn("simulated_parts", draped.last_report)
         self.assertIn("hair", draped.last_report["simulated_parts"])
         self.assertFalse(draped.last_report["simulated_parts"]["hair"]["has_nan"])
+
+    def test_40bone_finger_isolation_hand_gestures_and_sword_refine(self) -> None:
+        scene_model, rig_profile = _build_valkyrie_scene()
+        b2m.rig.auto_rig_scene(scene_model, rig_profile=rig_profile)
+        assert scene_model.skeleton is not None
+
+        # Verify zero leg/pelvis bleed onto finger-weighted vertices
+        body = next(p for p in scene_model.parts if p.name == "body")
+        assert body.JOINTS is not None and body.WEIGHTS is not None
+        finger_mask = np.any((body.JOINTS >= 20) & (body.WEIGHTS > 0.25), axis=1)
+        self.assertGreater(int(finger_mask.sum()), 50)
+        leg_pelvis_ids = {0, 13, 14, 15, 16, 17, 18}
+        for row_j, row_w in zip(body.JOINTS[finger_mask], body.WEIGHTS[finger_mask]):
+            for j, w in zip(row_j.tolist(), row_w.tolist()):
+                if w > 1e-4:
+                    self.assertNotIn(j, leg_pelvis_ids, f"Finger vertex leaked weight {w} onto bone {j}")
+
+        # Verify all 8 hand pose presets & new hand/sword animation clips
+        self.assertEqual(len(b2m.rig.HAND_POSE_PRESETS), 8)
+        for hp in b2m.rig.HAND_POSE_PRESETS:
+            d = b2m.rig.build_hand_pose(hp, "both")
+            self.assertEqual(len(d), 20)
+        clip_sf = b2m.rig.build_animation_clip(scene_model.skeleton, "sword_flourish", duration=2.0, fps=12)
+        clip_hg = b2m.rig.build_animation_clip(scene_model.skeleton, "hand_gesture", duration=2.0, fps=12)
+        self.assertGreater(len(clip_sf.tracks), 25)
+        self.assertGreater(len(clip_hg.tracks), 20)
+
+        # Verify refine_sword_proportions + palm_blade socket attachment
+        raw_sword = SceneModel(parts=[
+            b2m.cad.box(0.24, 0.08, 0.20).translate(0.0, -0.40, 0.0).union(
+                b2m.cad.cylinder(0.05, 0.04, 1.70, segs=16), method="exact_bsp"
+            ).to_mesh_part(name="sword")
+        ])
+        refined = b2m.rig.refine_sword_proportions(raw_sword, blade_length=1.08)
+        r_min, r_max = refined.bbox()
+        self.assertGreater(float(r_max[1] - r_min[1]), 1.25)
+        self.assertLess(float(r_max[1] - r_min[1]), 1.55)
+        posed_sword = b2m.rig.attach_prop_to_bone(
+            b2m.rig.pose_scene(scene_model, pose="sword_ready"),
+            refined,
+            bone_name="hand_r",
+            pose="sword_ready",
+            socket="palm_blade",
+        )
+        self.assertIn("prop_sword", [p.name for p in posed_sword.parts])
 
 
 if __name__ == "__main__":

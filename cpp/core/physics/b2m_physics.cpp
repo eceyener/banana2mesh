@@ -809,6 +809,9 @@ void computeRigWeights(
         const int32_t g = bones[b].group_id;
         if (g >= 0 && g <= 5) {
             cand.push_back(b);
+        } else if (part_kind == 0 && g >= 10 && g <= 19) {
+            // Articulated 5-finger bones (10..14 left, 15..19 right) bind to body mesh only
+            cand.push_back(b);
         } else if ((part_kind == 3 || part_kind == 4) && g == 6) {
             cand.push_back(b);
         }
@@ -844,17 +847,34 @@ void computeRigWeights(
     const float smooth_alpha = is_metal ? 0.25f : 0.45f;
     const int32_t n_cand = static_cast<int32_t>(cand.size());
 
-    auto eval_bone_weight = [&](const Vec3& pos, int32_t b, float& out_d_eff) -> float {
+    auto eval_bone_weight = [&](const Vec3& pos, int32_t b, float& out_d_eff, float& out_raw_dist) -> float {
         const Vec3 bh = bone_head(b);
         const Vec3 bt = bone_tail(b);
         const int32_t g = bones[b].group_id;
-        const float r = std::max(bones[b].radius, 0.015f);
+        const bool is_finger = (g >= 10 && g <= 19);
+        const float r = std::max(bones[b].radius, is_finger ? 0.011f : 0.015f);
 
         float raw_proj = 0.0f;
         const float dist = pointSegmentDist(pos, bh, bt, raw_proj);
+        out_raw_dist = dist;
         float d_eff = dist / r;
 
         const float x_left = pos.x * left_x_sign;
+
+        // Articulated finger bones: tight local capsule envelope & strict side gating
+        if (is_finger) {
+            const bool is_left_f = (g >= 10 && g <= 14);
+            if ((is_left_f && x_left < 0.0f) || (!is_left_f && x_left > 0.0f) || dist > 0.045f) {
+                out_d_eff = 100.0f;
+                return 0.0f;
+            }
+            if (raw_proj < -0.005f) {
+                d_eff += ((-raw_proj - 0.005f) / r) * 2.0f;
+            }
+            out_d_eff = d_eff;
+            const float d2 = d_eff * d_eff;
+            return 1.0f / (d2 * d2 + 1e-5f);
+        }
 
         // Left / Right cross-bleed prevention
         if (g == 3 || g == 5) { // Right arm/leg
@@ -908,23 +928,82 @@ void computeRigWeights(
 
     if (n_cand <= 128) {
         std::vector<float> dense(static_cast<size_t>(n_particles) * static_cast<size_t>(n_cand), 0.0f);
+        // Track limb/hand domain per particle so hanging hands/fingers NEVER bleed into thighs/pelvis!
+        // domain: 0=any, 2=left_arm_hand, 3=right_arm_hand
+        std::vector<uint8_t> arm_domain(static_cast<size_t>(n_particles), 0);
+        std::vector<int32_t> dom_finger_group(static_cast<size_t>(n_particles), -1);
+
         for (int32_t p = 0; p < n_particles; ++p) {
             const Vec3 pos = wm.canonical_pos[static_cast<size_t>(p)];
             const size_t base = static_cast<size_t>(p) * static_cast<size_t>(n_cand);
-            float row_sum = 0.0f;
             float best_d = std::numeric_limits<float>::infinity();
             int32_t best_c = 0;
 
+            float min_arm_l = 1e9f, min_arm_r = 1e9f, min_leg_core = 1e9f;
+            float min_finger_d = 1e9f;
+            int32_t best_finger_g = -1;
+
             for (int32_t c = 0; c < n_cand; ++c) {
+                const int32_t b = cand[static_cast<size_t>(c)];
+                const int32_t g = bones[b].group_id;
                 float d_eff = 0.0f;
-                const float w = eval_bone_weight(pos, cand[static_cast<size_t>(c)], d_eff);
+                float raw_d = 1e9f;
+                const float w = eval_bone_weight(pos, b, d_eff, raw_d);
+                if (g == 2 || (g >= 10 && g <= 14)) {
+                    if (raw_d < min_arm_l) min_arm_l = raw_d;
+                } else if (g == 3 || (g >= 15 && g <= 19)) {
+                    if (raw_d < min_arm_r) min_arm_r = raw_d;
+                } else if (g == 0 || g == 4 || g == 5) {
+                    if (raw_d < min_leg_core) min_leg_core = raw_d;
+                }
+                if (g >= 10 && g <= 19 && w > 0.0f && raw_d < min_finger_d) {
+                    min_finger_d = raw_d;
+                    best_finger_g = g;
+                }
                 if (d_eff < best_d) {
                     best_d = d_eff;
                     best_c = c;
-                    fallback[static_cast<size_t>(p)] = static_cast<uint16_t>(cand[static_cast<size_t>(c)]);
+                    fallback[static_cast<size_t>(p)] = static_cast<uint16_t>(b);
                 }
                 dense[base + static_cast<size_t>(c)] = w;
-                row_sum += w;
+            }
+
+            // Hard arm/hand vs leg/pelvis separation: any vertex clearly on an arm/hand
+            // (especially hanging hands near thighs in A-pose!) gets ZERO weight from legs/pelvis!
+            const bool is_left_hand_arm = (min_arm_l < 0.075f) && (min_arm_l < 0.65f * min_leg_core);
+            const bool is_right_hand_arm = (min_arm_r < 0.075f) && (min_arm_r < 0.65f * min_leg_core);
+            if (is_left_hand_arm) arm_domain[static_cast<size_t>(p)] = 2;
+            else if (is_right_hand_arm) arm_domain[static_cast<size_t>(p)] = 3;
+
+            // Strict per-finger isolation: any vertex within 2.4 cm of a finger bone belongs ONLY
+            // to that finger + its parent palm/arm (ZERO bleed from adjacent fingers or legs/torso!)
+            if (best_finger_g >= 10 && min_finger_d < 0.024f) {
+                dom_finger_group[static_cast<size_t>(p)] = best_finger_g;
+                arm_domain[static_cast<size_t>(p)] = (best_finger_g <= 14) ? 2 : 3;
+            }
+
+            const uint8_t dom = arm_domain[static_cast<size_t>(p)];
+            const int32_t fg = dom_finger_group[static_cast<size_t>(p)];
+            float row_sum = 0.0f;
+            for (int32_t c = 0; c < n_cand; ++c) {
+                const int32_t g = bones[cand[static_cast<size_t>(c)]].group_id;
+                bool keep = true;
+                if (fg >= 10) {
+                    // Finger vertex: keep ONLY its own finger group + same-side arm/palm group
+                    const int32_t palm_g = (fg <= 14) ? 2 : 3;
+                    keep = (g == fg || g == palm_g);
+                } else if (dom == 2) {
+                    // Left arm/hand: zero out legs, opposite arm, opposite fingers
+                    keep = (g == 2 || (g >= 10 && g <= 14) || (g == 0 && min_arm_l > 0.045f));
+                } else if (dom == 3) {
+                    // Right arm/hand: zero out legs, opposite arm, opposite fingers
+                    keep = (g == 3 || (g >= 15 && g <= 19) || (g == 0 && min_arm_r > 0.045f));
+                }
+                if (!keep) {
+                    dense[base + static_cast<size_t>(c)] = 0.0f;
+                } else {
+                    row_sum += dense[base + static_cast<size_t>(c)];
+                }
             }
 
             if (row_sum > 1e-12f) {
@@ -937,22 +1016,39 @@ void computeRigWeights(
 
         smoothDenseWeights(dense, n_particles, n_cand, adj, std::max(smooth_iters, 0), smooth_alpha);
 
-        // Enforce strict L/R isolation after smoothing so coarse meshes never propagate across midline
+        // Enforce strict L/R isolation, arm-vs-leg isolation, and zero cross-finger bleed after smoothing
         for (int32_t p = 0; p < n_particles; ++p) {
             const float x_left = wm.canonical_pos[static_cast<size_t>(p)].x * left_x_sign;
-            if (std::abs(x_left) <= 0.025f) continue;
+            const uint8_t dom = arm_domain[static_cast<size_t>(p)];
+            const int32_t fg = dom_finger_group[static_cast<size_t>(p)];
             const size_t base = static_cast<size_t>(p) * static_cast<size_t>(n_cand);
             float row_sum = 0.0f;
+            bool modified = false;
             for (int32_t c = 0; c < n_cand; ++c) {
                 const int32_t g = bones[cand[static_cast<size_t>(c)]].group_id;
-                if ((x_left > 0.025f && (g == 3 || g == 5)) ||
-                    (x_left < -0.025f && (g == 2 || g == 4))) {
+                bool zero_out = false;
+                if (std::abs(x_left) > 0.025f) {
+                    if ((x_left > 0.025f && (g == 3 || g == 5 || (g >= 15 && g <= 19))) ||
+                        (x_left < -0.025f && (g == 2 || g == 4 || (g >= 10 && g <= 14)))) {
+                        zero_out = true;
+                    }
+                }
+                if (fg >= 10) {
+                    const int32_t palm_g = (fg <= 14) ? 2 : 3;
+                    if (g != fg && g != palm_g) zero_out = true;
+                } else if (dom == 2) {
+                    if (g == 4 || g == 5 || g == 3 || (g >= 15 && g <= 19)) zero_out = true;
+                } else if (dom == 3) {
+                    if (g == 4 || g == 5 || g == 2 || (g >= 10 && g <= 14)) zero_out = true;
+                }
+                if (zero_out) {
                     dense[base + static_cast<size_t>(c)] = 0.0f;
+                    modified = true;
                 } else {
                     row_sum += dense[base + static_cast<size_t>(c)];
                 }
             }
-            if (row_sum > 1e-12f) {
+            if (modified && row_sum > 1e-12f) {
                 const float inv = 1.0f / row_sum;
                 for (int32_t c = 0; c < n_cand; ++c) dense[base + static_cast<size_t>(c)] *= inv;
             }
@@ -978,7 +1074,8 @@ void computeRigWeights(
             float best_d = std::numeric_limits<float>::infinity();
             for (int32_t c = 0; c < n_cand; ++c) {
                 float d_eff = 0.0f;
-                const float w = eval_bone_weight(pos, cand[static_cast<size_t>(c)], d_eff);
+                float raw_d = 1e9f;
+                const float w = eval_bone_weight(pos, cand[static_cast<size_t>(c)], d_eff, raw_d);
                 if (d_eff < best_d) {
                     best_d = d_eff;
                     fallback[static_cast<size_t>(p)] = static_cast<uint16_t>(cand[static_cast<size_t>(c)]);

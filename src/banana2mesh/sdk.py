@@ -1073,8 +1073,11 @@ class Scene:
         part_prefix: str = "prop_",
         prop_pivot: Tuple[float, float, float] = (0.0, 0.0, 0.0),
         world_up_align: bool = False,
+        socket: Optional[str] = None,
+        refine_sword: bool = False,
+        blade_length: float = 1.06,
     ) -> "Scene":
-        """Attach a weapon/lantern/CAD prop directly to a bone socket in the posed or bind frame."""
+        """Attach a weapon/lantern/CAD prop directly to a bone or anatomical palm socket."""
         from banana2mesh import rig as rig_mod
 
         if isinstance(prop, Mesh):
@@ -1085,6 +1088,8 @@ class Scene:
             prop_model = load_mesh(prop)
         else:
             prop_model = prop
+        if refine_sword:
+            prop_model = rig_mod.refine_sword_proportions(prop_model, blade_length=blade_length)
         self._model = rig_mod.attach_prop_to_bone(
             self._model,
             prop_model,
@@ -1096,6 +1101,7 @@ class Scene:
             part_prefix=part_prefix,
             prop_pivot=prop_pivot,
             world_up_align=world_up_align,
+            socket=socket,
         )
         self.last_report = {"ok": True, "op": "rig:attach_prop", "bone": bone_name}
         return self

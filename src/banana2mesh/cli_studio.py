@@ -362,11 +362,28 @@ def _cmd_rig_poses(args: argparse.Namespace) -> int:
             "ok": True,
             "op": "rig:poses",
             "poses": sorted(rig_mod.POSE_PRESETS.keys()),
-            "animations": ["idle_breathe", "hero_turn", "walk_cycle"],
+            "hand_poses": sorted(rig_mod.HAND_POSE_PRESETS.keys()),
+            "animations": ["idle_breathe", "hero_turn", "walk_cycle", "sword_flourish", "hand_gesture"],
+            "sockets": ["palm_blade", "palm_ring"],
             "bones": list(rig_mod.BONE_NAMES),
         },
         args.json,
     )
+
+
+def _merge_hand_overrides(
+    pose_name: Optional[str],
+    hand_l: Optional[str],
+    hand_r: Optional[str],
+) -> Optional[Dict[str, tuple[float, float, float]]]:
+    if not pose_name and not hand_l and not hand_r:
+        return None
+    p = rig_mod.resolve_pose(pose_name) if pose_name else {}
+    if hand_l:
+        p.update(rig_mod.build_hand_pose(hand_l, "l"))
+    if hand_r:
+        p.update(rig_mod.build_hand_pose(hand_r, "r"))
+    return p
 
 
 def _cmd_rig_auto(args: argparse.Namespace) -> int:
@@ -381,8 +398,9 @@ def _cmd_rig_auto(args: argparse.Namespace) -> int:
             scene.animations.append(clip)
             clips_added.append(clip.name)
     out_scene = scene
-    if args.pose:
-        out_scene = rig_mod.pose_scene(scene, pose=args.pose, use_dqs=not bool(args.lbs))
+    resolved_pose = _merge_hand_overrides(args.pose, args.hand_l, args.hand_r)
+    if resolved_pose is not None:
+        out_scene = rig_mod.pose_scene(scene, pose=resolved_pose, use_dqs=not bool(args.lbs))
     out_info = save_mesh(out_scene, args.out)
     skinned_parts = [p.name for p in out_scene.parts if p.JOINTS is not None and p.WEIGHTS is not None]
     return _emit(
@@ -392,6 +410,8 @@ def _cmd_rig_auto(args: argparse.Namespace) -> int:
             "joints": len(out_scene.skeleton.joints) if out_scene.skeleton else 0,
             "skinned_parts": skinned_parts,
             "pose": args.pose,
+            "hand_l": args.hand_l,
+            "hand_r": args.hand_r,
             "animations": clips_added,
             "output": out_info,
         },
@@ -402,21 +422,25 @@ def _cmd_rig_auto(args: argparse.Namespace) -> int:
 def _cmd_rig_attach(args: argparse.Namespace) -> int:
     scene = load_mesh(args.character)
     prop = load_mesh(args.prop)
+    if args.refine_sword:
+        prop = rig_mod.refine_sword_proportions(prop, blade_length=float(args.blade_length))
     rp = _load_optional_rig_profile(args.rig_profile)
     if scene.skeleton is None:
         scene = rig_mod.auto_rig_scene(scene, rig_profile=rp)
-    if args.pose:
-        scene = rig_mod.pose_scene(scene, pose=args.pose, use_dqs=True)
+    resolved_pose = _merge_hand_overrides(args.pose, args.hand_l, args.hand_r)
+    if resolved_pose is not None:
+        scene = rig_mod.pose_scene(scene, pose=resolved_pose, use_dqs=True)
     merged = rig_mod.attach_prop_to_bone(
         scene,
         prop,
         bone_name=args.bone,
-        pose=args.pose,
+        pose=resolved_pose,
         local_offset=_parse_vec3(args.offset),
         local_euler_deg=_parse_vec3(args.euler),
         scale=float(args.scale),
         prop_pivot=_parse_vec3(args.pivot),
         world_up_align=bool(args.hang),
+        socket=args.socket,
     )
     out_info = save_mesh(merged, args.out)
     return _emit(
@@ -456,10 +480,11 @@ def _cmd_physics_simulate(args: argparse.Namespace) -> int:
     rp = _load_optional_rig_profile(args.rig_profile)
     wind = _parse_vec3(args.wind)
     sim_parts = tuple(t.strip() for t in args.parts.split(",") if t.strip())
+    resolved_pose = _merge_hand_overrides(args.pose, args.hand_l, args.hand_r) or args.pose
     draped, metrics = phys_mod.simulate_scene_physics(
         scene,
         rig_profile=rp,
-        pose=args.pose,
+        pose=resolved_pose,
         wind=wind,
         steps=int(args.steps),
         hair_preset=args.hair_preset,
@@ -469,16 +494,19 @@ def _cmd_physics_simulate(args: argparse.Namespace) -> int:
     )
     if args.prop:
         prop = load_mesh(args.prop)
+        if args.refine_sword:
+            prop = rig_mod.refine_sword_proportions(prop, blade_length=float(args.blade_length))
         draped = rig_mod.attach_prop_to_bone(
             draped,
             prop,
             bone_name=args.prop_bone,
-            pose=args.pose,
+            pose=resolved_pose,
             local_offset=_parse_vec3(args.prop_offset),
             local_euler_deg=_parse_vec3(args.prop_euler),
             scale=float(args.prop_scale),
             prop_pivot=_parse_vec3(args.prop_pivot),
             world_up_align=bool(args.prop_hang),
+            socket=args.prop_socket,
         )
     out_info = save_mesh(draped, args.out)
     return _emit(
@@ -708,23 +736,30 @@ def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.A
     p_rp.add_argument("--json", action="store_true")
     p_rp.set_defaults(func=_cmd_rig_poses)
 
-    p_ra = rsub.add_parser("auto", help="Auto-rig a character .glb with 20-bone glTF 2.0 skinning weights + optional animations ($0).")
+    p_ra = rsub.add_parser("auto", help="Auto-rig a character .glb with 40-bone articulated 5-finger glTF 2.0 skinning + animations ($0).")
     p_ra.add_argument("input", help="Input character .glb or .obj.")
     p_ra.add_argument("--rig-profile", default=None, help="Optional rig_profile.json from char mannequin or hybrid character.")
     p_ra.add_argument("--smooth-iters", type=int, default=6, help="Canonical Laplacian weight smoothing passes (default: 6).")
-    p_ra.add_argument("--anim", default=None, help="Optional comma-separated glTF animation clips to embed (idle_breathe,hero_turn,walk_cycle).")
+    p_ra.add_argument("--anim", default=None, help="Comma-separated glTF clips (idle_breathe,hero_turn,walk_cycle,sword_flourish,hand_gesture).")
     p_ra.add_argument("--pose", default=None, help="Optional static hero pose to bake via Dual-Quaternion Skinning.")
+    p_ra.add_argument("--hand-l", default=None, choices=sorted(rig_mod.HAND_POSE_PRESETS.keys()), help="Override left hand 5-finger pose.")
+    p_ra.add_argument("--hand-r", default=None, choices=sorted(rig_mod.HAND_POSE_PRESETS.keys()), help="Override right hand 5-finger pose.")
     p_ra.add_argument("--lbs", action="store_true", help="Use Linear Blend Skinning instead of Dual-Quaternion Skinning.")
     p_ra.add_argument("-o", "--out", required=True, help="Output rigged .glb path.")
     p_ra.add_argument("--json", action="store_true")
     p_ra.set_defaults(func=_cmd_rig_auto)
 
-    p_ratt = rsub.add_parser("attach", help="Attach a weapon/lantern/CAD prop to a character bone socket (e.g. hand_r) ($0).")
+    p_ratt = rsub.add_parser("attach", help="Attach a weapon/lantern/CAD prop to a character bone or anatomical palm socket ($0).")
     p_ratt.add_argument("character", help="Input character .glb.")
     p_ratt.add_argument("prop", help="Prop/weapon .glb or .obj to attach.")
     p_ratt.add_argument("--bone", default="hand_r", help="Target humanoid bone socket (default: hand_r).")
+    p_ratt.add_argument("--socket", default=None, choices=["palm_blade", "palm_ring"], help="Anatomical palm grip socket (palm_blade or palm_ring).")
+    p_ratt.add_argument("--refine-sword", action="store_true", help="Refine sword/katana grip & blade length for natural hand fit.")
+    p_ratt.add_argument("--blade-length", type=float, default=1.06, help="Target blade length in meters when --refine-sword is set (default: 1.06).")
     p_ratt.add_argument("--rig-profile", default=None)
     p_ratt.add_argument("--pose", default=None, help="Optional pose preset to apply before attaching.")
+    p_ratt.add_argument("--hand-l", default=None, choices=sorted(rig_mod.HAND_POSE_PRESETS.keys()))
+    p_ratt.add_argument("--hand-r", default=None, choices=sorted(rig_mod.HAND_POSE_PRESETS.keys()))
     p_ratt.add_argument("--offset", default="0,0,0", help="Local socket offset x,y,z in meters.")
     p_ratt.add_argument("--euler", default="0,0,0", help="Local socket rotation rx,ry,rz in degrees.")
     p_ratt.add_argument("--pivot", default="0,0,0", help="Prop-space grip pivot x,y,z snapped to the socket.")
@@ -746,6 +781,8 @@ def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.A
     p_fs.add_argument("input", help="Input character .glb.")
     p_fs.add_argument("--rig-profile", default=None, help="Optional rig_profile.json.")
     p_fs.add_argument("--pose", default="hero_idle", help="Hero pose preset (bind, hero_idle, sword_ready, lantern_hold, valkyrie_hover, dramatic_turn).")
+    p_fs.add_argument("--hand-l", default=None, choices=sorted(rig_mod.HAND_POSE_PRESETS.keys()))
+    p_fs.add_argument("--hand-r", default=None, choices=sorted(rig_mod.HAND_POSE_PRESETS.keys()))
     p_fs.add_argument("--wind", default="2.8,0.3,0.8", help="World wind vector wx,wy,wz in m/s (default: 2.8,0.3,0.8).")
     p_fs.add_argument("--steps", type=int, default=75, help="XPBD simulation frames (default: 75).")
     p_fs.add_argument("--hair-preset", default="anime_hair", choices=list(phys_mod.MATERIAL_PRESETS.keys()))
@@ -754,6 +791,9 @@ def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.A
     p_fs.add_argument("--parts", default="hair,outfit", help="Comma-separated part names to simulate (default: hair,outfit).")
     p_fs.add_argument("--prop", default=None, help="Optional prop/weapon .glb to attach to --prop-bone.")
     p_fs.add_argument("--prop-bone", default="hand_r")
+    p_fs.add_argument("--prop-socket", default=None, choices=["palm_blade", "palm_ring"], help="Anatomical palm socket (palm_blade or palm_ring).")
+    p_fs.add_argument("--refine-sword", action="store_true", help="Refine sword/katana hilt & blade proportions to fit the character's hand.")
+    p_fs.add_argument("--blade-length", type=float, default=1.06, help="Refined blade length in meters (default: 1.06).")
     p_fs.add_argument("--prop-offset", default="0,0,0")
     p_fs.add_argument("--prop-euler", default="0,0,0")
     p_fs.add_argument("--prop-pivot", default="0,0,0", help="Prop-space grip pivot x,y,z snapped to the bone socket.")

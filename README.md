@@ -66,28 +66,28 @@ plan = scene.paint_with_ai("ivory and rose-gold valkyrie plate", "output/valkyri
 
 ## New in v1.1: glTF 2.0 Rigging, Prop Sockets & C++20 XPBD Cloth/Hair Physics
 
-Bring any parametric or Hybrid 4K character to life at **`$0` on CPU** with automatic 20-bone **glTF 2.0 skinning & animations**, **Dual-Quaternion Skinning (DQS)** hero posing, **bone-socket prop attachment**, and a zero-dependency **C++20 XPBD cloth & hair physics solver** with 17 posed body collision capsules:
+Bring any parametric or Hybrid 4K character to life at **`$0` on CPU** with automatic **40-bone articulated 5-finger glTF 2.0 skinning & animations**, **Dual-Quaternion Skinning (DQS)** hero posing, **anatomical palm-grip sockets (`palm_blade` / `palm_ring`)**, and a zero-dependency **C++20 XPBD cloth & hair physics solver** with 17 posed body collision capsules:
 
 <p align="center">
-  <img src="assets/physics_wind_showcase.gif" alt="Banana2Mesh v1.1 — C++20 XPBD Wind Cloth & Hair Physics Showcase" width="100%" />
+  <img src="assets/physics_wind_showcase.gif" alt="Banana2Mesh v1.1 — Animated 40-Bone Sword Flourish & C++20 XPBD Wind Cloth/Hair Showcase" width="100%" />
 </p>
 
-| `sword_ready` DQS Pose + `hand_r` Sword Socket + XPBD Wind (`$0`) | `lantern_hold` DQS Pose + Gravity-Aligned `--hang` Lantern Socket (`$0`) |
-| :---: | :---: |
-| ![Rig & Physics Sword Showcase](assets/rig_physics_sword_preview.png) | ![Rig & Physics Lantern Showcase](assets/rig_physics_lantern_preview.png) |
+| `sword_ready` + Refined 1.43 m Katana (`$0`) | 6.2× Articulated 5-Finger `sword_grip` Closeup | `lantern_hold` + `palm_ring` Socket (`$0`) |
+| :---: | :---: | :---: |
+| ![Rig & Physics Sword Showcase](assets/rig_physics_sword_preview.png) | ![Articulated 5-Finger Katana Grip](assets/rig_hand_grip_closeup.png) | ![Rig & Physics Lantern Showcase](assets/rig_physics_lantern_preview.png) |
 
-- **20-Bone glTF 2.0 Auto-Rigging & Looping Animations (`b2m.rig` / `banana2mesh rig auto`)**: Computes UV-seam-welded 4-influence skinning weights (`JOINTS_0` / `WEIGHTS_0`) in C++20 and exports spec-compliant glTF 2.0 `skins` + looping `animations` (`idle_breathe`, `hero_turn`, `walk_cycle`) ready for Blender, Unity, Godot, and Three.js.
-- **Dual-Quaternion Skinning (DQS) & 6 Hero Poses**: Deforms joints cleanly without LBS candy-wrapper collapse across `bind`, `hero_idle`, `sword_ready`, `lantern_hold`, `valkyrie_hover`, and `dramatic_turn` (or any custom joint Euler dict), while preserving transferred smooth-ellipsoid face normals on `head`.
-- **Bone-Socket Prop Attachment (`attach_prop_to_bone` / `banana2mesh rig attach`)**: Snap any CAD weapon or `.glb` prop to `hand_r`, `hand_l`, or any humanoid bone with exact `prop_pivot` grip alignment and optional `world_up_align=True` (`--hang`) for gravity-aligned lanterns; bind-pose attachments automatically inherit 100% rigid skinning weights.
+- **40-Bone Articulated 5-Finger glTF 2.0 Auto-Rigging & 5 Looping Animations (`b2m.rig` / `banana2mesh rig auto`)**: Computes UV-seam-welded 4-influence skinning weights (`JOINTS_0` / `WEIGHTS_0`) in C++20 with strict arm-vs-leg and per-finger isolation (zero cross-finger or thigh bleed), **8 hand pose presets** (`open`, `relaxed`, `sword_grip`, `lantern_grip`, `fist`, `point`, `peace`, `spell_cast`), and **5 looping glTF 2.0 animations** (`idle_breathe`, `hero_turn`, `walk_cycle`, `sword_flourish`, `hand_gesture`) ready for Blender, Unity, Godot, and Three.js.
+- **Dual-Quaternion Skinning (DQS) & 6 Hero Poses**: Deforms joints cleanly without LBS candy-wrapper collapse across `bind`, `hero_idle`, `sword_ready`, `lantern_hold`, `valkyrie_hover`, and `dramatic_turn` (with `--hand-l` / `--hand-r` overrides), while preserving transferred smooth-ellipsoid face normals on `head`.
+- **Anatomical Palm Sockets & Sword Proportion Refiner (`attach_prop_to_bone` / `--prop-socket` / `--refine-sword`)**: Lock any katana/blade directly inside the curled 5-finger palm pocket (`palm_blade`) or hang lanterns gravity-aligned from the hooked fingers (`palm_ring`), with automatic `refine_sword_proportions()` slimming the tsuka grip and extending curved blades to heroic proportions while preserving 100% of 4K UVs and normal maps.
 - **C++20 XPBD Cloth & Hair Physics (`b2m.physics` / `banana2mesh physics simulate`)**: Extended Position Based Dynamics with UV-seam canonical welding, stretch/bend/geodesic-LRA tether constraints, turbulent aerodynamic wind, anatomical bind-space pinning (scalp/bangs, cape collar, bodice), 17 posed tapered body collision capsules, and 6 material presets (`silk_cape`, `heavy_cloak`, `pleated_skirt`, `anime_hair`, `ribbon`, `leather_strap`). → [Rigging & XPBD Physics Guide](docs/rig-and-physics.md)
 
 ```bash
-# Auto-rig with looping glTF 2.0 animations ($0)
-uv run banana2mesh rig auto valkyrie.glb --anim idle_breathe,walk_cycle -o valkyrie_rigged.glb --json
+# Auto-rig with 40 bones (incl. 5-finger hands) + 5 looping glTF 2.0 animations ($0)
+uv run banana2mesh rig auto valkyrie.glb --anim idle_breathe,walk_cycle,sword_flourish,hand_gesture -o valkyrie_rigged.glb --json
 
-# Pose into sword_ready + run C++20 XPBD wind cloth/hair simulation + attach CAD sword ($0)
-uv run banana2mesh physics simulate valkyrie.glb --pose sword_ready --wind 3.4,0.35,-1.1 --steps 75 \
-  --prop cad_sword.glb --prop-bone hand_r --prop-pivot 0,-0.11,0 --prop-euler 78,0,12 \
+# Pose into sword_ready + refine katana grip/blade + lock to palm_blade + C++20 XPBD wind ($0)
+uv run banana2mesh physics simulate valkyrie.glb --pose sword_ready --wind 3.6,0.35,-1.2 --steps 80 \
+  --prop katana_4k.glb --prop-bone hand_r --prop-socket palm_blade --refine-sword --blade-length 1.12 \
   -o valkyrie_sword_wind.glb --json
 ```
 

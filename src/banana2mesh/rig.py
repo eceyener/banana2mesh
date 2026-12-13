@@ -30,27 +30,51 @@ from banana2mesh.native import load_native_core
 # Canonical Bone Order & Part Kind Mappings (locked to C11 ABI)
 # ============================================================================
 BONE_NAMES: Tuple[str, ...] = (
-    "pelvis",      # 0
-    "spine",       # 1
-    "chest",       # 2
-    "neck",        # 3
-    "head",        # 4
-    "shoulder_l",  # 5
-    "upper_arm_l", # 6
-    "forearm_l",   # 7
-    "hand_l",      # 8
-    "shoulder_r",  # 9
-    "upper_arm_r", # 10
-    "forearm_r",   # 11
-    "hand_r",      # 12
-    "thigh_l",     # 13
-    "shin_l",      # 14
-    "foot_l",      # 15
-    "thigh_r",     # 16
-    "shin_r",      # 17
-    "foot_r",      # 18
-    "cape_root",   # 19
+    "pelvis",         # 0
+    "spine",          # 1
+    "chest",          # 2
+    "neck",           # 3
+    "head",           # 4
+    "shoulder_l",     # 5
+    "upper_arm_l",    # 6
+    "forearm_l",      # 7
+    "hand_l",         # 8
+    "shoulder_r",     # 9
+    "upper_arm_r",    # 10
+    "forearm_r",      # 11
+    "hand_r",         # 12
+    "thigh_l",        # 13
+    "shin_l",         # 14
+    "foot_l",         # 15
+    "thigh_r",        # 16
+    "shin_r",         # 17
+    "foot_r",         # 18
+    "cape_root",      # 19
+    # Articulated Left Hand (5 fingers x 2 phalanges, group_id 10..14)
+    "thumb_prox_l",   # 20
+    "thumb_dist_l",   # 21
+    "index_prox_l",   # 22
+    "index_dist_l",   # 23
+    "middle_prox_l",  # 24
+    "middle_dist_l",  # 25
+    "ring_prox_l",    # 26
+    "ring_dist_l",    # 27
+    "pinky_prox_l",   # 28
+    "pinky_dist_l",   # 29
+    # Articulated Right Hand (5 fingers x 2 phalanges, group_id 15..19)
+    "thumb_prox_r",   # 30
+    "thumb_dist_r",   # 31
+    "index_prox_r",   # 32
+    "index_dist_r",   # 33
+    "middle_prox_r",  # 34
+    "middle_dist_r",  # 35
+    "ring_prox_r",    # 36
+    "ring_dist_r",    # 37
+    "pinky_prox_r",   # 38
+    "pinky_dist_r",   # 39
 )
+
+FINGER_NAMES: Tuple[str, ...] = ("thumb", "index", "middle", "ring", "pinky")
 
 # Matches b2m_rig_compute_weights part_kind contract in b2m_physics_capi.h:
 # 0=body, 1=head, 2=hair, 3=outfit, 4=outfit_metal, 5=wings
@@ -277,6 +301,140 @@ def _trs_mat4(
 # ============================================================================
 # Hero Pose Presets (Right-Handed: +Y Up, +Z Front, +X Character Left)
 # ============================================================================
+# ============================================================================
+# Articulated 5-Finger Hand Pose Library
+# ============================================================================
+# Canonical RIGHT-hand definitions (degrees):
+#   - 4 fingers: (spread_x, twist_y, curl_z) where +curl_z curls inward toward +X (right palm).
+#   - thumb: (flex_x, oppose_y, curl_z) where +oppose_y swings +Z thumb toward +X (across palm),
+#     +flex_x curls tip toward -Z (index/middle), +curl_z bends inward toward +X.
+# Left hand mirrors automatically by negating Y and Z rotations (preserving X!).
+HAND_POSE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
+    "open": {
+        "thumb_prox":  (-4.0, -8.0, -4.0),
+        "thumb_dist":  (0.0, 0.0, 2.0),
+        "index_prox":  (6.0, 0.0, 4.0),
+        "index_dist":  (0.0, 0.0, 4.0),
+        "middle_prox": (1.0, 0.0, 4.0),
+        "middle_dist": (0.0, 0.0, 4.0),
+        "ring_prox":   (-4.0, 0.0, 6.0),
+        "ring_dist":   (0.0, 0.0, 6.0),
+        "pinky_prox":  (-10.0, 0.0, 8.0),
+        "pinky_dist":  (0.0, 0.0, 8.0),
+    },
+    "relaxed": {
+        "thumb_prox":  (8.0, 16.0, 10.0),
+        "thumb_dist":  (6.0, 8.0, 14.0),
+        "index_prox":  (2.0, 0.0, 16.0),
+        "index_dist":  (0.0, 0.0, 20.0),
+        "middle_prox": (0.0, 0.0, 24.0),
+        "middle_dist": (0.0, 0.0, 28.0),
+        "ring_prox":   (-2.0, 0.0, 32.0),
+        "ring_dist":   (0.0, 0.0, 36.0),
+        "pinky_prox":  (-4.0, 0.0, 40.0),
+        "pinky_dist":  (0.0, 0.0, 42.0),
+    },
+    "sword_grip": {
+        "thumb_prox":  (28.0, 46.0, 26.0),
+        "thumb_dist":  (22.0, 24.0, 42.0),
+        "index_prox":  (-3.0, 0.0, 68.0),
+        "index_dist":  (0.0, 0.0, 82.0),
+        "middle_prox": (0.0, 0.0, 74.0),
+        "middle_dist": (0.0, 0.0, 86.0),
+        "ring_prox":   (2.0, 0.0, 78.0),
+        "ring_dist":   (0.0, 0.0, 88.0),
+        "pinky_prox":  (4.0, 0.0, 82.0),
+        "pinky_dist":  (0.0, 0.0, 90.0),
+    },
+    "lantern_grip": {
+        "thumb_prox":  (22.0, 38.0, 22.0),
+        "thumb_dist":  (16.0, 18.0, 34.0),
+        "index_prox":  (0.0, 0.0, 66.0),
+        "index_dist":  (0.0, 0.0, 80.0),
+        "middle_prox": (0.0, 0.0, 72.0),
+        "middle_dist": (0.0, 0.0, 82.0),
+        "ring_prox":   (-2.0, 0.0, 48.0),
+        "ring_dist":   (0.0, 0.0, 52.0),
+        "pinky_prox":  (-6.0, 0.0, 30.0),
+        "pinky_dist":  (0.0, 0.0, 32.0),
+    },
+    "fist": {
+        "thumb_prox":  (28.0, 48.0, 26.0),
+        "thumb_dist":  (22.0, 22.0, 38.0),
+        "index_prox":  (0.0, 0.0, 76.0),
+        "index_dist":  (0.0, 0.0, 80.0),
+        "middle_prox": (0.0, 0.0, 78.0),
+        "middle_dist": (0.0, 0.0, 82.0),
+        "ring_prox":   (0.0, 0.0, 80.0),
+        "ring_dist":   (0.0, 0.0, 82.0),
+        "pinky_prox":  (0.0, 0.0, 82.0),
+        "pinky_dist":  (0.0, 0.0, 82.0),
+    },
+    "point": {
+        "thumb_prox":  (24.0, 44.0, 24.0),
+        "thumb_dist":  (18.0, 18.0, 36.0),
+        "index_prox":  (2.0, 0.0, 4.0),
+        "index_dist":  (0.0, 0.0, 4.0),
+        "middle_prox": (0.0, 0.0, 76.0),
+        "middle_dist": (0.0, 0.0, 80.0),
+        "ring_prox":   (0.0, 0.0, 78.0),
+        "ring_dist":   (0.0, 0.0, 82.0),
+        "pinky_prox":  (0.0, 0.0, 80.0),
+        "pinky_dist":  (0.0, 0.0, 82.0),
+    },
+    "peace": {
+        "thumb_prox":  (26.0, 46.0, 24.0),
+        "thumb_dist":  (18.0, 18.0, 36.0),
+        "index_prox":  (10.0, 0.0, 6.0),
+        "index_dist":  (0.0, 0.0, 4.0),
+        "middle_prox": (-8.0, 0.0, 6.0),
+        "middle_dist": (0.0, 0.0, 4.0),
+        "ring_prox":   (0.0, 0.0, 78.0),
+        "ring_dist":   (0.0, 0.0, 80.0),
+        "pinky_prox":  (0.0, 0.0, 80.0),
+        "pinky_dist":  (0.0, 0.0, 82.0),
+    },
+    "spell_cast": {
+        "thumb_prox":  (4.0, 14.0, 8.0),
+        "thumb_dist":  (6.0, 6.0, 10.0),
+        "index_prox":  (8.0, 0.0, 14.0),
+        "index_dist":  (0.0, 0.0, 18.0),
+        "middle_prox": (1.0, 0.0, 26.0),
+        "middle_dist": (0.0, 0.0, 34.0),
+        "ring_prox":   (-5.0, 0.0, 38.0),
+        "ring_dist":   (0.0, 0.0, 42.0),
+        "pinky_prox":  (-12.0, 0.0, 22.0),
+        "pinky_dist":  (0.0, 0.0, 24.0),
+    },
+}
+
+
+def build_hand_pose(
+    hand_pose: str = "relaxed",
+    side: str = "r",
+    scale: float = 1.0,
+) -> Dict[str, Tuple[float, float, float]]:
+    """Expand a named hand pose preset into articulated finger bone Euler rotations.
+
+    `side` may be `'r'`, `'l'`, or `'both'`.
+    """
+    key = hand_pose.strip().lower()
+    if key not in HAND_POSE_PRESETS:
+        avail = ", ".join(sorted(HAND_POSE_PRESETS.keys()))
+        raise ValueError(f"Unknown hand pose '{hand_pose}'. Available: {avail}")
+    tpl = HAND_POSE_PRESETS[key]
+    sc = float(scale)
+    sides = ("l", "r") if side.strip().lower() in ("both", "lr", "rl", "all") else (side.strip().lower(),)
+    out: Dict[str, Tuple[float, float, float]] = {}
+    for sd in sides:
+        if sd not in ("l", "r"):
+            raise ValueError(f"Invalid hand side '{side}' (expected 'l', 'r', or 'both').")
+        sgn = 1.0 if sd == "r" else -1.0
+        for j_stem, (rx, ry, rz) in tpl.items():
+            out[f"{j_stem}_{sd}"] = (rx * sc, ry * sgn * sc, rz * sgn * sc)
+    return out
+
+
 # Verified sign rules:
 # - Around +X (rx): +rx bows torso/head forward; for hanging limbs (-Y): -rx swings
 #   limb FORWARD (+Z) [arm raise, thigh lift, elbow bend], +rx swings BACKWARD (-Z)
@@ -305,6 +463,7 @@ POSE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
         "shin_r": (4.0, 0.0, 2.0),
         "foot_r": (-4.0, 0.0, 0.0),
         "cape_root": (4.0, 0.0, 0.0),
+        **build_hand_pose("relaxed", "both"),
     },
     "sword_ready": {
         "pelvis": (4.0, 14.0, 0.0),
@@ -312,13 +471,14 @@ POSE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
         "chest": (-4.0, 6.0, 2.0),
         "neck": (2.0, -10.0, 0.0),
         "head": (2.0, -14.0, -2.0),
-        "shoulder_r": (-6.0, 8.0, -6.0),
-        "upper_arm_r": (-58.0, 22.0, -14.0),
-        "forearm_r": (-46.0, 12.0, 8.0),
-        "hand_r": (-10.0, 0.0, -12.0),
+        "shoulder_r": (-6.0, 6.0, -10.0),
+        "upper_arm_r": (-44.0, -6.0, -34.0),
+        "forearm_r": (-44.0, 8.0, 14.0),
+        "hand_r": (-12.0, -16.0, -24.0),
         "shoulder_l": (4.0, -8.0, 4.0),
         "upper_arm_l": (22.0, -10.0, 18.0),
         "forearm_l": (-28.0, -8.0, 4.0),
+        "hand_l": (8.0, 6.0, 10.0),
         "thigh_l": (-20.0, 8.0, 10.0),
         "shin_l": (26.0, 0.0, -4.0),
         "foot_l": (-6.0, 0.0, 0.0),
@@ -326,6 +486,8 @@ POSE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
         "shin_r": (16.0, 0.0, 4.0),
         "foot_r": (-12.0, 0.0, 0.0),
         "cape_root": (8.0, -6.0, 0.0),
+        **build_hand_pose("sword_grip", "r"),
+        **build_hand_pose("spell_cast", "l"),
     },
     "lantern_hold": {
         "pelvis": (0.0, -6.0, 1.5),
@@ -334,9 +496,9 @@ POSE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
         "neck": (3.0, -4.0, 3.0),
         "head": (4.0, -6.0, 5.0),
         "shoulder_r": (-6.0, 0.0, -8.0),
-        "upper_arm_r": (-68.0, -10.0, -12.0),
-        "forearm_r": (-42.0, 0.0, 6.0),
-        "hand_r": (24.0, 0.0, 0.0),
+        "upper_arm_r": (-66.0, -10.0, -12.0),
+        "forearm_r": (-44.0, 6.0, 6.0),
+        "hand_r": (16.0, -10.0, -6.0),
         "shoulder_l": (0.0, 0.0, -4.0),
         "upper_arm_l": (10.0, 0.0, 14.0),
         "forearm_l": (-48.0, 0.0, -18.0),
@@ -345,6 +507,8 @@ POSE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
         "thigh_r": (4.0, -4.0, -3.0),
         "shin_r": (4.0, 0.0, 1.5),
         "cape_root": (3.0, 0.0, 0.0),
+        **build_hand_pose("lantern_grip", "r"),
+        **build_hand_pose("relaxed", "l"),
     },
     "valkyrie_hover": {
         "pelvis": (-8.0, 8.0, -4.0),
@@ -367,6 +531,7 @@ POSE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
         "shin_r": (18.0, 0.0, 2.0),
         "foot_r": (32.0, 0.0, 0.0),
         "cape_root": (14.0, 0.0, 0.0),
+        **build_hand_pose("spell_cast", "both"),
     },
     "dramatic_turn": {
         "pelvis": (2.0, 34.0, -2.0),
@@ -385,6 +550,7 @@ POSE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
         "thigh_r": (10.0, -8.0, -6.0),
         "shin_r": (10.0, 0.0, 2.0),
         "cape_root": (10.0, -12.0, 4.0),
+        **build_hand_pose("relaxed", "both"),
     },
 }
 
@@ -596,8 +762,25 @@ def build_skeleton_from_rig_profile(
             return np.array(fb, dtype=np.float64)
         return d / n
 
-    hand_l_tail = wrist_l + _unit_dir(elbow_l, wrist_l, (0.24, -0.97, 0.0)) * (0.12 * hs)
-    hand_r_tail = wrist_r + _unit_dir(elbow_r, wrist_r, (-0.24, -0.97, 0.0)) * (0.12 * hs)
+    fdir_l = _unit_dir(elbow_l, wrist_l, (0.44, -0.90, 0.0))
+    fdir_r = _unit_dir(elbow_r, wrist_r, (-0.44, -0.90, 0.0))
+    u_z = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+    def _palmar_in(fdir: np.ndarray, side_sign: int) -> np.ndarray:
+        v = np.cross(u_z, fdir)
+        n = float(np.linalg.norm(v))
+        v = v / n if n > 1e-6 else np.array([-float(side_sign), 0.0, 0.0], dtype=np.float64)
+        # Left hand (+1) palm faces -X; Right hand (-1) palm faces +X
+        if v[0] * (-float(side_sign)) < 0.0:
+            v = -v
+        return v
+
+    uin_l = _palmar_in(fdir_l, +1)
+    uin_r = _palmar_in(fdir_r, -1)
+
+    # Palm stops cleanly at MCP knuckle line (0.062*s) so articulated finger bones own the 5 fingers!
+    hand_l_tail = wrist_l + fdir_l * (0.062 * s) + uin_l * (0.014 * s)
+    hand_r_tail = wrist_r + fdir_r * (0.062 * s) + uin_r * (0.014 * s)
 
     ankle_y = origin_y + foot_h * hs
     ankle_l = np.array([knee_l[0], min(knee_l[1] - 0.15 * hs, max(ankle_y, knee_l[1] - calf_len * hs)), knee_l[2]], dtype=np.float64)
@@ -613,7 +796,7 @@ def build_skeleton_from_rig_profile(
     ], dtype=np.float64)
 
     # (name, parent_idx, group_id, world_head, world_tail, radius)
-    # group_id: 0=core/torso, 1=head, 2=arm_l, 3=arm_r, 4=leg_l, 5=leg_r, 6=cape, 7=hair, 8=wings
+    # group_id: 0=core/torso, 1=head, 2=arm_l, 3=arm_r, 4=leg_l, 5=leg_r, 6=cape, 10..14=fingers_l, 15..19=fingers_r
     specs: List[Tuple[str, int, int, np.ndarray, np.ndarray, float]] = [
         ("pelvis",      -1, 0, pelvis,     spine,       0.135 * s),
         ("spine",        0, 0, spine,      chest,       0.125 * s),
@@ -623,11 +806,11 @@ def build_skeleton_from_rig_profile(
         ("shoulder_l",   2, 2, clav_l,     shoulder_l,  0.058 * s),
         ("upper_arm_l",  5, 2, shoulder_l, elbow_l,     0.055 * s),
         ("forearm_l",    6, 2, elbow_l,    wrist_l,     0.045 * s),
-        ("hand_l",       7, 2, wrist_l,    hand_l_tail, 0.042 * s),
+        ("hand_l",       7, 2, wrist_l,    hand_l_tail, 0.036 * s),
         ("shoulder_r",   2, 3, clav_r,     shoulder_r,  0.058 * s),
         ("upper_arm_r",  9, 3, shoulder_r, elbow_r,     0.055 * s),
         ("forearm_r",   10, 3, elbow_r,    wrist_r,     0.045 * s),
-        ("hand_r",      11, 3, wrist_r,    hand_r_tail, 0.042 * s),
+        ("hand_r",      11, 3, wrist_r,    hand_r_tail, 0.036 * s),
         ("thigh_l",      0, 4, hip_l,      knee_l,      0.088 * s),
         ("shin_l",      13, 4, knee_l,     ankle_l,     0.062 * s),
         ("foot_l",      14, 4, ankle_l,    foot_l_tail, 0.055 * s),
@@ -636,6 +819,31 @@ def build_skeleton_from_rig_profile(
         ("foot_r",      17, 5, ankle_r,    foot_r_tail, 0.055 * s),
         ("cape_root",    2, 6, cape_head,  cape_tail,   0.140 * s),
     ]
+
+    # Append 5 articulated fingers x 2 phalanges for Left (indices 20..29) and Right (indices 30..39)
+    # Exact anatomical coordinates measured in (along_fdir, palmar_in, lat_z) relative to wrist!
+    finger_layout: List[Tuple[str, Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float], float, float]] = [
+        ("thumb",  (0.030, 0.013,  0.036), (0.062, 0.020,  0.052), (0.097, 0.038,  0.060), 0.0090, 0.0075),
+        ("index",  (0.066, 0.022,  0.031), (0.102, 0.026,  0.031), (0.137, 0.026,  0.031), 0.0078, 0.0066),
+        ("middle", (0.068, 0.026,  0.011), (0.105, 0.032,  0.011), (0.139, 0.032,  0.011), 0.0078, 0.0066),
+        ("ring",   (0.066, 0.026, -0.011), (0.096, 0.034, -0.011), (0.123, 0.034, -0.011), 0.0074, 0.0062),
+        ("pinky",  (0.062, 0.024, -0.032), (0.087, 0.031, -0.032), (0.110, 0.032, -0.032), 0.0070, 0.0058),
+    ]
+
+    for suffix, hand_idx, w_pos, fdir, uin, g_base in (
+        ("l", 8, wrist_l, fdir_l, uin_l, 10),
+        ("r", 12, wrist_r, fdir_r, uin_r, 15),
+    ):
+        for fi, (fname, p_mcp, p_pip, p_tip, r_prox, r_dist) in enumerate(finger_layout):
+            def _fpt(c: Tuple[float, float, float]) -> np.ndarray:
+                return w_pos + fdir * (c[0] * s) + uin * (c[1] * s) + u_z * (c[2] * s)
+
+            h_prox = _fpt(p_mcp)
+            h_dist = _fpt(p_pip)
+            t_dist = _fpt(p_tip)
+            prox_idx = len(specs)
+            specs.append((f"{fname}_prox_{suffix}", hand_idx, g_base + fi, h_prox, h_dist, r_prox * s))
+            specs.append((f"{fname}_dist_{suffix}", prox_idx, g_base + fi, h_dist, t_dist, r_dist * s))
 
     joints: List[JointDef] = []
     ibms = np.zeros((len(specs), 4, 4), dtype=np.float32)
@@ -1024,6 +1232,223 @@ def pose_scene(
 # ============================================================================
 # Bone-Socket Prop Attachment
 # ============================================================================
+def compute_hand_socket_frame(
+    skeleton: SkeletonData,
+    bone_name: str,
+    world_mats: np.ndarray,
+    socket: str = "palm_blade",
+) -> np.ndarray:
+    """Compute an anatomical hand grip socket matrix in world space (`palm_blade` or `palm_ring`).
+
+    For `palm_blade`, places the origin inside the curled 5-finger palm pocket and aligns:
+      - local +Y along the grip axis (pinky -> index/thumb, tilted slightly forward)
+      - local +X outward away from the palm (cutting edge facing forward/outward)
+      - local +Z orthonormal completing a right-handed frame.
+    For `palm_ring`, places the origin inside the hooked index/middle/thumb ring grip
+    while keeping world +Y vertical (gravity-aligned for hanging lanterns).
+    """
+    bone_idx = skeleton.joint_index(bone_name)
+    jd = skeleton.joints[bone_idx]
+    W_bone = world_mats[bone_idx].astype(np.float64)
+
+    # Infer character scale from skeleton height
+    head_y = max(max(j.world_head[1], j.world_tail[1]) for j in skeleton.joints)
+    min_y = min(min(j.world_head[1], j.world_tail[1]) for j in skeleton.joints)
+    s = max((head_y - min_y) / 1.86, 0.25)
+
+    is_right = bone_name.lower().endswith("_r") or jd.group_id == 3
+    side_sign = -1.0 if is_right else 1.0
+
+    # Derive forearm/hand unit basis in bind-pose bone-local coordinates
+    parent_idx = jd.parent
+    if 0 <= parent_idx < len(skeleton.joints):
+        p_head = np.array(skeleton.joints[parent_idx].world_head, dtype=np.float64)
+        w_pos = np.array(jd.world_head, dtype=np.float64)
+        fdir = w_pos - p_head
+    else:
+        fdir = np.array(jd.world_tail, dtype=np.float64) - np.array(jd.world_head, dtype=np.float64)
+    fn = float(np.linalg.norm(fdir))
+    fdir = fdir / fn if fn > 1e-6 else np.array([0.44 * side_sign, -0.90, 0.0], dtype=np.float64)
+
+    u_z = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    u_in = np.cross(u_z, fdir)
+    un = float(np.linalg.norm(u_in))
+    u_in = u_in / un if un > 1e-6 else np.array([-side_sign, 0.0, 0.0], dtype=np.float64)
+    if u_in[0] * (-side_sign) < 0.0:
+        u_in = -u_in
+
+    sock = socket.strip().lower()
+    if sock == "palm_ring":
+        pocket_local = fdir * (0.072 * s) + u_in * (0.036 * s) + u_z * (0.010 * s)
+        grip_world = (W_bone @ np.array([pocket_local[0], pocket_local[1], pocket_local[2], 1.0]))[:3]
+        W_out = np.eye(4, dtype=np.float64)
+        W_out[:3, 3] = grip_world
+        return W_out
+
+    if sock == "palm_blade":
+        # Center of curled finger loop (between MCP crease and folded PIP tips)
+        pocket_local = fdir * (0.068 * s) + u_in * (0.042 * s) + u_z * (0.002 * s)
+        # Grip axis (+Y): runs pinky (-Z) -> thumb/index (+Z), angled naturally forward along hand
+        g_y = u_z + fdir * 0.24
+        g_y /= max(float(np.linalg.norm(g_y)), 1e-8)
+        # Blade cutting-edge axis (+X): points outward/forward away from palm
+        g_x = -u_in
+        g_x -= g_y * float(np.dot(g_x, g_y))
+        g_x /= max(float(np.linalg.norm(g_x)), 1e-8)
+        g_z = np.cross(g_x, g_y)
+        g_z /= max(float(np.linalg.norm(g_z)), 1e-8)
+
+        L_sock = np.eye(4, dtype=np.float64)
+        L_sock[:3, 0] = g_x
+        L_sock[:3, 1] = g_y
+        L_sock[:3, 2] = g_z
+        L_sock[:3, 3] = pocket_local
+        return W_bone @ L_sock
+
+    raise ValueError(f"Unknown hand socket '{socket}'. Expected 'palm_blade' or 'palm_ring'.")
+
+
+def refine_sword_proportions(
+    prop_scene: SceneModel,
+    *,
+    blade_length: float = 1.06,
+    hilt_length: float = 0.27,
+    hilt_width: float = 0.032,
+    hilt_thickness: float = 0.025,
+    tsuba_width: float = 0.092,
+    blade_width: float = 0.038,
+    blade_thickness: float = 0.011,
+    grip_below_tsuba: float = 0.055,
+) -> SceneModel:
+    """Refine a katana/sword mesh to realistic heroic hand-grip proportions while preserving 100% of UVs & normals.
+
+    Automatically detects the tsuba (guard) Y-band from the widest cross-section in the lower half,
+    slims the tsuka grip to fit cleanly inside a curled 5-finger anime palm, proportions the dragon
+    tsuba guard, stretches & sleeks the curved blade to `blade_length`, and centers the upper-hilt
+    grip point at local `(0, 0, 0)` for immediate `socket='palm_blade'` attachment.
+    """
+    out = prop_scene.clone()
+    all_v = np.vstack([p.V for p in out.parts if len(p.V) > 0]).astype(np.float64)
+    if len(all_v) == 0:
+        return out
+
+    y_min = float(all_v[:, 1].min())
+    y_max = float(all_v[:, 1].max())
+    y_span = max(y_max - y_min, 1e-4)
+
+    # Locate tsuba (widest cross-section in lower 55% of sword)
+    n_bins = 48
+    edges = np.linspace(y_min, y_max, n_bins + 1)
+    widths = np.zeros(n_bins, dtype=np.float64)
+    zwidths = np.zeros(n_bins, dtype=np.float64)
+    for bi in range(n_bins):
+        m = (all_v[:, 1] >= edges[bi]) & (all_v[:, 1] <= edges[bi + 1])
+        if np.any(m):
+            widths[bi] = float(all_v[m, 0].max() - all_v[m, 0].min())
+            zwidths[bi] = float(all_v[m, 2].max() - all_v[m, 2].min())
+
+    lower_lim = max(4, int(n_bins * 0.55))
+    tsuba_bi = int(np.argmax(widths[:lower_lim]))
+    tsuba_w_raw = max(float(widths[tsuba_bi]), 1e-4)
+    tsuba_y = 0.5 * float(edges[tsuba_bi] + edges[tsuba_bi + 1])
+
+    # Determine tsuba top & bottom bounds where width drops below 65% of peak tsuba width
+    lo_b = tsuba_bi
+    while lo_b > 0 and widths[lo_b - 1] > 0.65 * tsuba_w_raw:
+        lo_b -= 1
+    hi_b = tsuba_bi
+    while hi_b + 1 < n_bins and widths[hi_b + 1] > 0.65 * tsuba_w_raw:
+        hi_b += 1
+    tsuba_bot = float(edges[lo_b])
+    tsuba_top = float(edges[hi_b + 1])
+    tsuba_h_raw = max(tsuba_top - tsuba_bot, 0.02 * y_span)
+
+    # Measure median raw hilt and blade cross-sections
+    hilt_bins = widths[: max(lo_b, 1)]
+    hilt_zbins = zwidths[: max(lo_b, 1)]
+    raw_hilt_wx = max(float(np.median(hilt_bins[hilt_bins > 1e-4])) if np.any(hilt_bins > 1e-4) else 0.12, 1e-4)
+    raw_hilt_wz = max(float(np.median(hilt_zbins[hilt_zbins > 1e-4])) if np.any(hilt_zbins > 1e-4) else 0.09, 1e-4)
+
+    blade_lo = min(hi_b + 2, n_bins - 1)
+    blade_hi = max(blade_lo + 1, n_bins - 3)
+    blade_bins = widths[blade_lo:blade_hi]
+    blade_zbins = zwidths[blade_lo:blade_hi]
+    raw_blade_wx = max(float(np.median(blade_bins[blade_bins > 1e-4])) if np.any(blade_bins > 1e-4) else 0.10, 1e-4)
+    raw_blade_wz = max(float(np.median(blade_zbins[blade_zbins > 1e-4])) if np.any(blade_zbins > 1e-4) else 0.035, 1e-4)
+
+    sx_hilt = float(hilt_width) / raw_hilt_wx
+    sz_hilt = float(hilt_thickness) / raw_hilt_wz
+    sx_tsuba = float(tsuba_width) / tsuba_w_raw
+    sz_tsuba = sx_tsuba
+    sx_blade = float(blade_width) / raw_blade_wx
+    sz_blade = float(blade_thickness) / raw_blade_wz
+
+    raw_hilt_len = max(tsuba_bot - y_min, 0.05 * y_span)
+    raw_blade_len = max(y_max - tsuba_top, 0.10 * y_span)
+    sy_hilt = float(hilt_length) / raw_hilt_len
+    sy_tsuba = min(0.55, 0.036 / tsuba_h_raw)
+    sy_blade = float(blade_length) / raw_blade_len
+
+    # Estimate smooth centerline X(y) & Z(y) so scaling transverse widths preserves natural sori curve!
+    y_samples = 0.5 * (edges[:-1] + edges[1:])
+    cx_bins = np.zeros(n_bins, dtype=np.float64)
+    cz_bins = np.zeros(n_bins, dtype=np.float64)
+    for bi in range(n_bins):
+        m = (all_v[:, 1] >= edges[bi]) & (all_v[:, 1] <= edges[bi + 1])
+        if np.any(m):
+            cx_bins[bi] = 0.5 * float(all_v[m, 0].min() + all_v[m, 0].max())
+            cz_bins[bi] = 0.5 * float(all_v[m, 2].min() + all_v[m, 2].max())
+    # Anchor grip centerline at x=0, z=0
+    grip_raw_y = max(y_min + 0.02, tsuba_bot - float(grip_below_tsuba) / max(sy_hilt, 1e-4))
+    cx_grip = float(np.interp(grip_raw_y, y_samples, cx_bins))
+    cz_grip = float(np.interp(grip_raw_y, y_samples, cz_bins))
+
+    def _sstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
+        t = np.clip((x - e0) / max(e1 - e0, 1e-6), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+
+    tsuba_half_out = 0.5 * tsuba_h_raw * sy_tsuba
+    grip_y_out = -tsuba_half_out - float(grip_below_tsuba)
+    blend_w = max(0.030, 0.35 * tsuba_h_raw)
+
+    for p in out.parts:
+        if len(p.V) == 0:
+            continue
+        V = p.V.astype(np.float64)
+        y = V[:, 1]
+
+        # Piecewise-continuous monotone Y mapping centered at tsuba_y -> 0, then shifted so grip_y_out -> 0
+        y_new = np.where(
+            y < tsuba_bot,
+            -tsuba_half_out + (y - tsuba_bot) * sy_hilt,
+            np.where(
+                y <= tsuba_top,
+                (y - tsuba_y) * sy_tsuba,
+                tsuba_half_out + (y - tsuba_top) * sy_blade,
+            ),
+        ) - grip_y_out
+
+        # Smooth transverse scale factors across hilt -> tsuba -> blade
+        w_to_tsuba = _sstep(tsuba_bot - blend_w, tsuba_bot + 0.15 * tsuba_h_raw, y)
+        w_to_blade = _sstep(tsuba_top - 0.15 * tsuba_h_raw, tsuba_top + blend_w, y)
+        sx = sx_hilt * (1.0 - w_to_tsuba) + sx_tsuba * w_to_tsuba
+        sx = sx * (1.0 - w_to_blade) + sx_blade * w_to_blade
+        sz = sz_hilt * (1.0 - w_to_tsuba) + sz_tsuba * w_to_tsuba
+        sz = sz * (1.0 - w_to_blade) + sz_blade * w_to_blade
+
+        # Preserve natural katana sori curvature while slimming local cross-section cleanly
+        cx = np.interp(y, y_samples, cx_bins)
+        cz = np.interp(y, y_samples, cz_bins)
+        curve_scale = 0.55
+        x_new = (cx - cx_grip) * curve_scale + (V[:, 0] - cx) * sx
+        z_new = (cz - cz_grip) * curve_scale + (V[:, 2] - cz) * sz
+
+        p.V = np.column_stack([x_new, y_new, z_new]).astype(np.float32)
+        recompute_normals_and_tangents(p, recompute_tangents=True)
+
+    return out
+
+
 def attach_prop_to_bone(
     scene: SceneModel,
     prop_scene: SceneModel,
@@ -1036,12 +1461,14 @@ def attach_prop_to_bone(
     root_offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     prop_pivot: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     world_up_align: bool = False,
+    socket: Optional[str] = None,
 ) -> SceneModel:
     """Attach every part of `prop_scene` into the exact posed frame of `bone_name`.
 
-    Computes `M = W[bone_idx] @ T(local_offset) @ R_xyz(local_euler_deg) @ S(scale)`
-    and merges the transformed prop parts into a cloned copy of `scene`. When
-    attached in bind pose (`pose is None` or `pose == "bind"`), prop parts also
+    Supports anatomical hand sockets (`socket='palm_blade'` locks a sword hilt inside
+    the curled 5-finger palm pocket along pinky->index so it tracks every wrist/arm animation
+    frame; `socket='palm_ring'` hooks a hanging lantern onto the curled fingers gravity-aligned).
+    When attached in bind pose (`pose is None` or `pose == "bind"`), prop parts also
     receive rigid 100% skinning weights to `bone_idx` so they follow subsequent
     glTF animations and `pose_scene()` calls.
     """
@@ -1055,11 +1482,13 @@ def attach_prop_to_bone(
         root_offset=root_offset,
     )
     W_bone = world_mats[bone_idx].astype(np.float64)
-    if world_up_align:
+    if socket:
+        W_socket = compute_hand_socket_frame(scene.skeleton, bone_name, world_mats, socket=socket)
+    elif world_up_align:
         # Snap to the bone's posed world grip point while keeping +Y gravity-aligned
         jd = scene.skeleton.joints[bone_idx]
         bone_vec = np.array(jd.world_tail, dtype=np.float64) - np.array(jd.world_head, dtype=np.float64)
-        palm_local = np.array([*(0.45 * bone_vec), 1.0], dtype=np.float64) if "hand" in jd.name else np.array([0.0, 0.0, 0.0, 1.0])
+        palm_local = np.array([*(0.75 * bone_vec), 1.0], dtype=np.float64) if "hand" in jd.name else np.array([0.0, 0.0, 0.0, 1.0])
         grip_world = (W_bone @ palm_local)[:3]
         W_socket = np.eye(4, dtype=np.float64)
         W_socket[:3, 3] = grip_world
@@ -1244,6 +1673,14 @@ def build_animation_clip(
             2.0 * math.cos(omega * t),
             0.0,
         )))
+        # Subtle breathing finger curl on both hands
+        for sd, sgn in (("l", -1.0), ("r", 1.0)):
+            for stem, base_rot in build_hand_pose("relaxed", sd).items():
+                amp = 4.0 if "dist" in stem else 2.5
+                _add(_make_euler_rot_track(
+                    skeleton, stem, times,
+                    lambda t, br=base_rot, a=amp, sg=sgn: (br[0], br[1], br[2] + a * sg * math.sin(omega * t)),
+                ))
 
     elif key == "hero_turn":
         base = POSE_PRESETS["sword_ready"]
@@ -1393,9 +1830,135 @@ def build_animation_clip(
             -4.0 * math.sin(omega * t),
             2.5 * math.sin(omega * t),
         )))
+        for sd, sgn in (("l", -1.0), ("r", 1.0)):
+            phase = 0.0 if sd == "l" else math.pi
+            for stem, base_rot in build_hand_pose("relaxed", sd).items():
+                amp = 6.0 if "dist" in stem else 4.0
+                _add(_make_euler_rot_track(
+                    skeleton, stem, times,
+                    lambda t, br=base_rot, a=amp, sg=sgn, ph=phase: (br[0], br[1], br[2] + a * sg * math.sin(omega * t + ph)),
+                ))
+
+    elif key == "sword_flourish":
+        # Dynamic Valkyrie combat stance with katana guard flourish, wrist twist & tight power grip
+        base = POSE_PRESETS["sword_ready"]
+
+        def _sf(j: str) -> Tuple[float, float, float]:
+            return base.get(j, (0.0, 0.0, 0.0))
+
+        _add(_make_euler_rot_track(skeleton, "pelvis", times, lambda t: (
+            _sf("pelvis")[0] + 2.0 * math.sin(omega * t),
+            _sf("pelvis")[1] + 8.0 * math.sin(omega * t),
+            _sf("pelvis")[2],
+        )))
+        _add(_make_euler_rot_track(skeleton, "spine", times, lambda t: (
+            _sf("spine")[0] + 2.5 * math.sin(omega * t),
+            _sf("spine")[1] + 5.0 * math.sin(omega * t),
+            _sf("spine")[2],
+        )))
+        _add(_make_euler_rot_track(skeleton, "chest", times, lambda t: (
+            _sf("chest")[0] - 3.0 * math.sin(omega * t),
+            _sf("chest")[1] + 6.0 * math.sin(omega * t),
+            _sf("chest")[2],
+        )))
+        _add(_make_euler_rot_track(skeleton, "neck", times, lambda t: (
+            _sf("neck")[0], _sf("neck")[1] - 7.0 * math.sin(omega * t), _sf("neck")[2],
+        )))
+        _add(_make_euler_rot_track(skeleton, "head", times, lambda t: (
+            _sf("head")[0] + 2.0 * math.cos(omega * t), _sf("head")[1] - 10.0 * math.sin(omega * t), _sf("head")[2],
+        )))
+        _add(_make_euler_rot_track(skeleton, "upper_arm_r", times, lambda t: (
+            _sf("upper_arm_r")[0] - 14.0 * math.sin(omega * t),
+            _sf("upper_arm_r")[1] + 12.0 * math.cos(omega * t),
+            _sf("upper_arm_r")[2] - 8.0 * math.sin(omega * t),
+        )))
+        _add(_make_euler_rot_track(skeleton, "forearm_r", times, lambda t: (
+            _sf("forearm_r")[0] - 12.0 * math.sin(omega * t - 0.35),
+            _sf("forearm_r")[1] + 10.0 * math.sin(omega * t),
+            _sf("forearm_r")[2] + 6.0 * math.cos(omega * t),
+        )))
+        _add(_make_euler_rot_track(skeleton, "hand_r", times, lambda t: (
+            _sf("hand_r")[0] + 12.0 * math.sin(omega * t),
+            _sf("hand_r")[1] + 14.0 * math.cos(omega * t),
+            _sf("hand_r")[2] + 10.0 * math.sin(omega * t - 0.4),
+        )))
+        _add(_make_euler_rot_track(skeleton, "upper_arm_l", times, lambda t: (
+            _sf("upper_arm_l")[0] + 6.0 * math.sin(omega * t),
+            _sf("upper_arm_l")[1] - 6.0 * math.cos(omega * t),
+            _sf("upper_arm_l")[2] + 6.0 * math.sin(omega * t),
+        )))
+        _add(_make_euler_rot_track(skeleton, "forearm_l", times, lambda t: (
+            _sf("forearm_l")[0] - 8.0 * math.sin(omega * t),
+            _sf("forearm_l")[1],
+            _sf("forearm_l")[2],
+        )))
+        _add(_make_euler_rot_track(skeleton, "hand_l", times, lambda t: (
+            _sf("hand_l")[0] + 8.0 * math.sin(omega * t),
+            _sf("hand_l")[1],
+            _sf("hand_l")[2] + 8.0 * math.cos(omega * t),
+        )))
+        for leg_j in ("thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r"):
+            bl = _sf(leg_j)
+            _add(_make_euler_rot_track(skeleton, leg_j, times, lambda t, b=bl: b))
+        # Tight sword grip on right hand with subtle squeeze + expressive spell-cast curl on left hand
+        for stem, br in build_hand_pose("sword_grip", "r").items():
+            _add(_make_euler_rot_track(
+                skeleton, stem, times,
+                lambda t, b=br: (b[0], b[1], b[2] + 3.5 * math.sin(omega * t)),
+            ))
+        for stem, br in build_hand_pose("spell_cast", "l").items():
+            _add(_make_euler_rot_track(
+                skeleton, stem, times,
+                lambda t, b=br: (b[0], b[1], b[2] - 10.0 * math.sin(omega * t)),
+            ))
+        _add(_make_euler_rot_track(skeleton, "cape_root", times, lambda t: (
+            _sf("cape_root")[0] + 8.0 * math.sin(omega * t - 0.5),
+            _sf("cape_root")[1] - 12.0 * math.cos(omega * t),
+            4.0 * math.sin(omega * t),
+        )))
+
+    elif key == "hand_gesture":
+        # Dedicated articulated 5-finger showcase cycling smoothly: open -> fist -> point -> peace -> open
+        seq = [
+            build_hand_pose("open", "both"),
+            build_hand_pose("fist", "both"),
+            build_hand_pose("point", "both"),
+            build_hand_pose("peace", "both"),
+            build_hand_pose("open", "both"),
+        ]
+        n_seg = len(seq) - 1
+        # Raise both hands politely forward so fingers are clearly visible to camera
+        for j, rot in (
+            ("upper_arm_r", (-36.0, 12.0, -10.0)),
+            ("forearm_r", (-58.0, 18.0, 8.0)),
+            ("hand_r", (6.0, -12.0, -6.0)),
+            ("upper_arm_l", (-36.0, -12.0, 10.0)),
+            ("forearm_l", (-58.0, -18.0, -8.0)),
+            ("hand_l", (6.0, 12.0, 6.0)),
+        ):
+            _add(_make_euler_rot_track(skeleton, j, times, lambda t, r=rot: (
+                r[0] + 3.0 * math.sin(omega * t), r[1], r[2],
+            )))
+
+        def _interp_finger(jname: str, t: float) -> Tuple[float, float, float]:
+            u = (t / dur) * n_seg
+            i0 = min(int(math.floor(u)), n_seg - 1)
+            frac = u - i0
+            frac = frac * frac * (3.0 - 2.0 * frac)
+            a = seq[i0].get(jname, (0.0, 0.0, 0.0))
+            b = seq[i0 + 1].get(jname, (0.0, 0.0, 0.0))
+            return (
+                a[0] + (b[0] - a[0]) * frac,
+                a[1] + (b[1] - a[1]) * frac,
+                a[2] + (b[2] - a[2]) * frac,
+            )
+
+        for jname in seq[0].keys():
+            _add(_make_euler_rot_track(skeleton, jname, times, lambda t, jn=jname: _interp_finger(jn, t)))
+
     else:
         raise ValueError(
-            f"Unknown animation clip '{name}'. Available: idle_breathe, hero_turn, walk_cycle"
+            f"Unknown animation clip '{name}'. Available: idle_breathe, hero_turn, walk_cycle, sword_flourish, hand_gesture"
         )
 
     return AnimationClip(name=key, tracks=tracks)
@@ -1403,6 +1966,8 @@ def build_animation_clip(
 
 __all__ = [
     "BONE_NAMES",
+    "FINGER_NAMES",
+    "HAND_POSE_PRESETS",
     "PART_KIND_MAP",
     "POSE_PRESETS",
     "CBoneDef",
@@ -1412,10 +1977,13 @@ __all__ = [
     "quat_mul",
     "quat_slerp",
     "quat_to_mat4",
+    "build_hand_pose",
     "resolve_pose",
     "infer_rig_profile_from_scene",
     "build_skeleton_from_rig_profile",
     "compute_world_bone_matrices",
+    "compute_hand_socket_frame",
+    "refine_sword_proportions",
     "auto_rig_scene",
     "skin_part",
     "pose_scene",
