@@ -37,6 +37,29 @@ def _camera_basis(az_deg: float, el_deg: float) -> Tuple[np.ndarray, np.ndarray,
     return right, up, fwd
 
 
+from collections import OrderedDict
+import hashlib
+
+_TEX_CACHE: "OrderedDict[bytes, np.ndarray]" = OrderedDict()
+_TEX_CACHE_MAX = 16
+
+
+def _decode_cached_tex(png_bytes: bytes, loader: Any) -> Optional[np.ndarray]:
+    key = hashlib.blake2b(png_bytes, digest_size=12).digest()
+    hit = _TEX_CACHE.get(key)
+    if hit is not None:
+        _TEX_CACHE.move_to_end(key)
+        return hit
+    rgb = loader()
+    if rgb is None:
+        return None
+    arr = rgb.astype(np.float32) / 255.0
+    _TEX_CACHE[key] = arr
+    while len(_TEX_CACHE) > _TEX_CACHE_MAX:
+        _TEX_CACHE.popitem(last=False)
+    return arr
+
+
 def _render_single_view(
     scene: SceneModel,
     part_indices: Sequence[int],
@@ -96,14 +119,10 @@ def _render_single_view(
 
         alb_tex = None
         if mat.albedo_png is not None and shade_low == "pbr":
-            rgb = mat.get_albedo_rgb()
-            if rgb is not None:
-                alb_tex = rgb.astype(np.float32) / 255.0
+            alb_tex = _decode_cached_tex(mat.albedo_png, mat.get_albedo_rgb)
         nrm_tex = None
         if mat.normal_png is not None and shade_low in ("pbr", "clay", "normals", "wireframe"):
-            nrgb = mat.get_normal_rgb()
-            if nrgb is not None:
-                nrm_tex = nrgb.astype(np.float32) / 255.0
+            nrm_tex = _decode_cached_tex(mat.normal_png, mat.get_normal_rgb)
 
         p0, p1, p2 = F[:, 0], F[:, 1], F[:, 2]
         face_n = np.cross(V[p1] - V[p0], V[p2] - V[p0])

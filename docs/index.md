@@ -1,6 +1,6 @@
-# Banana2Mesh v1.3 Architecture & Studio Guide
+# Banana2Mesh v1.4 Architecture & Studio Guide
 
-**Banana2Mesh v1.3** is a **zero-GPU, zero-3D-neural-weights** hybrid 3D asset studio built on a standalone **C++20 native core** and a fluent **Python SDK + Agent-first CLI**. It combines exact procedural CAD/CSG modeling, parametric character anatomy with sculpted 50-bone 3-phalanx hands & garment auto-fitting, glTF 2.0 auto-rigging & Dual-Quaternion Skinning (DQS), C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip/wrist-alignment + pole-safe 2-hand Arm IK martial-arts combat, pixel-locked hybrid UV painting/fusion, and a 19-command CPU mesh post-processing toolkit.
+**Banana2Mesh v1.4** is a **zero-GPU, zero-3D-neural-weights** hybrid 3D asset studio built on a standalone **C++20 native core** and a fluent **Python SDK + Agent-first CLI**. It combines exact procedural CAD/CSG modeling, parametric character anatomy with sculpted 50-bone 3-phalanx hands & garment auto-fitting, glTF 2.0 auto-rigging & Dual-Quaternion Skinning (DQS), C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip/wrist-alignment + pole-safe 2-hand Arm IK martial-arts combat, a **C++20-accelerated Python Animation Library (`b2m.animation`)** with SQUAD/PCHIP splines, masked clip blending, crossfade stitching, mirroring, Look-At IK, secondary springs & foot grounding, pixel-locked hybrid UV painting/fusion, and a 19-command CPU mesh post-processing toolkit.
 
 ---
 
@@ -59,6 +59,7 @@ Every CLI subcommand (`gen`, `gen-character`, `reconstruct`, `cad`, `char`, `hyb
 | [Parametric Character & AutoFit](parametric-character.md) | 9-slider `BodyParams`, presets, hair/outfits/wings, `rig_profile`, face normals, `SpatialBodyGrid` |
 | [Rigging, Prop Sockets & XPBD Physics](rig-and-physics.md) | 50-bone sculpted 3-phalanx hand glTF 2.0 skinning & animations, DQS posing, 8 hand poses, prop sockets, C++20 XPBD cloth/hair physics & posed anti-penetration |
 | [Weapon Auto-Grip & Combat System](combat-system.md) | PCA weapon alignment, radius-fitted palm grip, wrist-aligned sockets, pole-safe analytic 2-bone Arm IK, 7 martial-arts combos & slash trails |
+| [C++20 Animation Library](animation-library.md) | **New in v1.4:** `b2m.Pose`, `b2m.Clip`, C++20 batch FK, $C^1$ SQUAD/PCHIP splines, 2-bone & Look-At IK, masked blend, crossfade concat, mirror, spring follow-through, foot grounding & clip metrics |
 | [Hybrid Guide Workflow](hybrid-guide-workflow.md) | `render_ortho_guides`, `GuideCalibration`, Nano Banana 3 conditioning, `project` vs `fuse` |
 | [Mesh Post-Processing Toolkit](mesh-toolkit.md) | All 19 `banana2mesh mesh` subcommands & the Agent `Inspect → Render → Repair → Verify` loop |
 | [CLI Reference](cli-reference.md) | Complete CLI cheat sheet across all command groups + `--json` output contract |
@@ -74,3 +75,4 @@ All example scripts run immediately with zero paid API calls by default:
 - [`examples/03_hybrid_guide_and_polish.py`](../examples/03_hybrid_guide_and_polish.py) — End-to-end Hybrid Guide → Nano Banana 3 (`--dry-run` default, `--live` for API) → Direct UV Projection → 100% All-Quad Retopo → Clean UV Unwrap → Game-Ready GLB.
 - [`examples/04_rig_and_cloth_physics.py`](../examples/04_rig_and_cloth_physics.py) — Parametric Valkyrie + procedural CAD sword → 40-bone glTF 2.0 auto-rigging & animations (`idle_breathe`, `walk_cycle`) → `sword_ready` DQS pose → `hand_r` prop socket → C++20 XPBD wind cloth & hair simulation.
 - [`examples/05_combat_choreography.py`](../examples/05_combat_choreography.py) — Sideways CAD katana PCA auto-reorientation → wrist-aligned palm grip & pole-safe analytic 2-bone Arm IK (`< 0.5 mm` error) → 4 embedded martial-arts glTF 2.0 clips → live 2-hand IK + XPBD cloth/hair + anti-penetration + glowing slash-trail render.
+- [`examples/06_animation_library.py`](../examples/06_animation_library.py) — **New in v1.4:** Fluent C++20 `b2m.Pose`/`b2m.Clip` authoring (SQUAD + 2H-IK + Look-At + spring + foot grounding) + masked `walk_cycle`+`katana_slash_combo` blending, crossfade stitching & sagittal mirroring.

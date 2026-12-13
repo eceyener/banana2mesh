@@ -6,7 +6,7 @@ Every Banana2Mesh CLI command follows a strict **agent-first `--json` contract**
 
 Check installed version:
 ```bash
-banana2mesh --version   # banana2mesh 1.3.0
+banana2mesh --version   # banana2mesh 1.4.0
 ```
 
 ---
@@ -24,6 +24,7 @@ banana2mesh --version   # banana2mesh 1.3.0
 | `rig` | `$0` | 50-bone 3-phalanx articulated 5-finger glTF 2.0 auto-rigging, DQS posing, looping animations & palm-socket prop attachment |
 | `physics` | `$0` | C++20 XPBD cloth, cape, skirt & hair physics simulation + posed garment/weapon anti-penetration |
 | `combat` | `$0` | Weapon PCA auto-grip, wrist-aligned palm sockets, pole-safe analytic 2-bone Arm IK & 7 martial-arts glTF 2.0 combos |
+| `animate` | `$0` | C++20-accelerated animation composition: masked blend, crossfade concat, mirror, Look-At IK, spring follow-through, foot grounding & metrics |
 | `mesh` | `$0` | 19-subcommand CPU inspection, rendering, sculpting, retopo, UV, and texture toolkit |
 | `presets` | `$0` | List budget/quality presets (`draft`, `standard`, `ultra-4k`, `ultra-8k`) |
 | `auth` | `$0` | Manage API keys securely in the OS keyring (`set`, `status`, `delete`) |
@@ -225,13 +226,44 @@ See [Weapon Auto-Grip & Combat System](combat-system.md) for full IK math, weapo
 
 ---
 
-## 8. Mesh Toolkit (`banana2mesh mesh`)
+## 8. C++20 Animation Library (`banana2mesh animate`, `$0`)
+
+```bash
+# List 16 body-part bone masks and 8 C++20 easing/SQUAD modes
+banana2mesh animate masks --json
+
+# Masked C++20 geodesic SLERP blend (walk_cycle legs + katana_slash_combo upper body)
+banana2mesh animate blend valkyrie.glb walk_cycle katana_slash_combo \
+  --mask upper_body --weight 1.0 -o valkyrie_walk_slash.glb --json
+
+# Crossfade-stitch multiple clips seamlessly
+banana2mesh animate concat valkyrie.glb \
+  --clips combat_idle_stance,katana_slash_combo,overhead_cleave \
+  --crossfade 0.25 -o valkyrie_combo.glb --json
+
+# Exact sagittal L<->R mirror
+banana2mesh animate mirror valkyrie.glb katana_slash_combo -o valkyrie_left.glb --json
+
+# Polish with Look-At IK, floor foot-grounding, damped torso spring & zero-phase smoothing
+banana2mesh animate polish valkyrie_combo.glb combo_sequence \
+  --look-at 0.15,1.55,2.2 --ground-feet --spring-mask torso --smooth-passes 1 \
+  -o valkyrie_polished.glb --json
+
+# Quantitative clip smoothness, velocity, loop-seam & floor-clearance metrics
+banana2mesh animate metrics valkyrie_polished.glb --json
+```
+
+See [C++20 Animation Library](animation-library.md) for fluent `b2m.Pose` / `b2m.Clip` Python API and C11 ABI details.
+
+---
+
+## 9. Mesh Toolkit (`banana2mesh mesh`)
 
 See [Mesh Toolkit Reference](mesh-toolkit.md) for all 19 subcommands (`inspect`, `render`, `probe`, `clean`, `smooth`, `sculpt`, `symmetry`, `clip`, `fill-holes`, `decimate`, `retopo`, `uv`, `transform`, `material`, `texture`, `split`, `merge`, `convert`, `pipeline`).
 
 ---
 
-## 9. Presets, Auth, Studio UI & Native Build
+## 10. Presets, Auth, Studio UI & Native Build
 
 ```bash
 banana2mesh presets --json

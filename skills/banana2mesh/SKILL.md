@@ -1,9 +1,9 @@
 ---
 name: banana2mesh
-description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 50-bone 3-phalanx sculpted hands & glTF 2.0 auto-rigging, C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip / pole-safe 2-hand Arm IK martial-arts combat animations, or pixel-locked hybrid guides with zero GPU using the banana2mesh v1.3 CLI and Python SDK.
+description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 50-bone 3-phalanx sculpted hands & glTF 2.0 auto-rigging, C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip / pole-safe 2-hand Arm IK martial-arts combat animations, C++20-accelerated Python animation library (SQUAD/PCHIP, masked blending, crossfade concat, mirroring, Look-At IK, spring follow-through & foot grounding), or pixel-locked hybrid guides with zero GPU using the banana2mesh v1.4 CLI and Python SDK.
 ---
 
-# Banana2Mesh v1.3 Agent Skill
+# Banana2Mesh v1.4 Agent Skill
 
 Use `banana2mesh` to create, assemble, paint, inspect, sculpt, retopologize, and export watertight, UV-textured, tangent-space normal-mapped 3D assets on any CPU-only machine. All CLI commands support `--json` for deterministic machine parsing.
 
@@ -206,7 +206,28 @@ banana2mesh combat equip valkyrie.glb katana_4k.glb \
   --weapon-type katana --pose combat_idle_stance --two-hand-ik -o valkyrie_chudan.glb --json
 ```
 
-## 11. Offline Surface Nets Reconstruction ($0)
+## 11. C++20 Animation Library (`banana2mesh animate` / `b2m.animation`, $0)
+
+Compose, blend, crossfade-stitch, mirror, polish (Look-At IK, foot grounding, damped $\mathrm{SO}(3)$ spring follow-through, zero-phase smoothing), and inspect 50-bone glTF 2.0 animations natively in C++20:
+
+```bash
+# List 16 body-part bone masks and 8 C++20 easing/SQUAD modes
+banana2mesh animate masks --json
+
+# Masked blend: walk_cycle legs + katana_slash_combo upper body
+banana2mesh animate blend valkyrie.glb walk_cycle katana_slash_combo \
+  --mask upper_body -o valkyrie_walk_slash.glb --json
+
+# Crossfade-stitch multiple clips seamlessly + polish with Look-At, foot grounding & spring
+banana2mesh animate concat valkyrie.glb --clips combat_idle_stance,katana_slash_combo,overhead_cleave \
+  --crossfade 0.25 -o valkyrie_combo.glb --json
+banana2mesh animate polish valkyrie_combo.glb combo_sequence \
+  --look-at 0.15,1.55,2.2 --ground-feet --spring-mask torso --smooth-passes 1 \
+  -o valkyrie_polished.glb --json
+banana2mesh animate metrics valkyrie_polished.glb --json
+```
+
+## 12. Offline Surface Nets Reconstruction ($0)
 
 ```bash
 banana2mesh reconstruct \

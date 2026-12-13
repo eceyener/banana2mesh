@@ -1243,6 +1243,138 @@ class Scene:
         self.last_report = {"ok": True, "op": "physics:resolve_penetration", "displaced": disp}
         return self
 
+    def add_animation_clip(
+        self,
+        clip_or_builder: Any,
+        *,
+        rig_profile: Optional[Dict[str, Any]] = None,
+    ) -> "Scene":
+        """Bake a `b2m.animation.Clip` builder or embed an `AnimationClip` into this scene."""
+        from banana2mesh import animation as anim_mod, rig as rig_mod
+
+        if self._model.skeleton is None:
+            rig_mod.auto_rig_scene(self._model, rig_profile=rig_profile)
+        assert self._model.skeleton is not None
+        if isinstance(clip_or_builder, anim_mod.ClipBuilder):
+            clip = clip_or_builder.bake(self._model.skeleton)
+        else:
+            clip = clip_or_builder
+        self._model.animations.append(clip)
+        metrics = anim_mod.clip_metrics(self._model.skeleton, clip)
+        self.last_report = {"ok": True, "op": "animate:add_clip", "name": clip.name, "metrics": metrics}
+        return self
+
+    def blend_animations(
+        self,
+        clip_a: Union[str, int, Any],
+        clip_b: Union[str, int, Any],
+        *,
+        weight: float = 0.5,
+        mask: Any = "all",
+        fps: int = 24,
+        name: Optional[str] = None,
+    ) -> "Scene":
+        """C++20 masked geodesic SLERP blend of two embedded clips (or preset clip names) onto this scene."""
+        from banana2mesh import animation as anim_mod, rig as rig_mod
+
+        if self._model.skeleton is None:
+            rig_mod.auto_rig_scene(self._model)
+        assert self._model.skeleton is not None
+        ca = self._resolve_anim_clip(clip_a)
+        cb = self._resolve_anim_clip(clip_b)
+        blended = anim_mod.blend_clips(self._model.skeleton, ca, cb, weight=weight, mask=mask, fps=fps, name=name)
+        self._model.animations.append(blended)
+        self.last_report = {
+            "ok": True,
+            "op": "animate:blend",
+            "name": blended.name,
+            "metrics": anim_mod.clip_metrics(self._model.skeleton, blended, fps=fps),
+        }
+        return self
+
+    def concat_animations(
+        self,
+        clips: Sequence[Union[str, int, Any]],
+        *,
+        crossfade_s: float = 0.22,
+        fps: int = 24,
+        loop: bool = True,
+        name: Optional[str] = None,
+    ) -> "Scene":
+        """C++20 crossfade-stitch a sequence of animations into a seamless glTF 2.0 clip."""
+        from banana2mesh import animation as anim_mod, rig as rig_mod
+
+        if self._model.skeleton is None:
+            rig_mod.auto_rig_scene(self._model)
+        assert self._model.skeleton is not None
+        resolved = [self._resolve_anim_clip(c) for c in clips]
+        stitched = anim_mod.concat_clips(
+            self._model.skeleton, resolved, crossfade_s=crossfade_s, fps=fps, loop=loop, name=name
+        )
+        self._model.animations.append(stitched)
+        self.last_report = {
+            "ok": True,
+            "op": "animate:concat",
+            "name": stitched.name,
+            "metrics": anim_mod.clip_metrics(self._model.skeleton, stitched, fps=fps),
+        }
+        return self
+
+    def mirror_animation(
+        self,
+        clip_ref: Union[str, int, Any] = -1,
+        *,
+        fps: int = 24,
+        name: Optional[str] = None,
+    ) -> "Scene":
+        """C++20 exact sagittal YZ-plane L<->R mirror of an embedded or preset animation clip."""
+        from banana2mesh import animation as anim_mod, rig as rig_mod
+
+        if self._model.skeleton is None:
+            rig_mod.auto_rig_scene(self._model)
+        assert self._model.skeleton is not None
+        src = self._resolve_anim_clip(clip_ref)
+        mir = anim_mod.mirror_clip(self._model.skeleton, src, fps=fps, name=name)
+        self._model.animations.append(mir)
+        self.last_report = {
+            "ok": True,
+            "op": "animate:mirror",
+            "name": mir.name,
+            "metrics": anim_mod.clip_metrics(self._model.skeleton, mir, fps=fps),
+        }
+        return self
+
+    def animation_metrics(self, clip_ref: Union[str, int, Any] = -1, *, fps: int = 24) -> Dict[str, Any]:
+        """Compute C++20 quantitative smoothness, velocity, loop-seam, and floor-clearance metrics."""
+        from banana2mesh import animation as anim_mod
+
+        if self._model.skeleton is None:
+            raise ValueError("Scene has no skeleton; run auto_rig() first.")
+        src = self._resolve_anim_clip(clip_ref)
+        rep = anim_mod.clip_metrics(self._model.skeleton, src, fps=fps)
+        self.last_report = {"ok": True, "op": "animate:metrics", "name": src.name, **rep}
+        return rep
+
+    def _resolve_anim_clip(self, ref: Union[str, int, Any]) -> Any:
+        from banana2mesh import animation as anim_mod, combat as combat_mod, rig as rig_mod
+
+        if isinstance(ref, int):
+            return self._model.animations[ref]
+        if isinstance(ref, str):
+            for a in self._model.animations:
+                if a.name == ref:
+                    return a
+            assert self._model.skeleton is not None
+            if ref in combat_mod.COMBAT_MOVES:
+                return anim_mod.from_combat_move(self._model.skeleton, ref)
+            if ref in ("idle_breathe", "hero_turn", "walk_cycle", "sword_flourish", "hand_gesture"):
+                return anim_mod.from_rig_clip(self._model.skeleton, ref)
+            raise KeyError(f"Animation clip '{ref}' not found in scene, COMBAT_MOVES, or built-in rig clips.")
+        if isinstance(ref, anim_mod.ClipBuilder):
+            assert self._model.skeleton is not None
+            return ref.bake(self._model.skeleton)
+        return ref
+
     def save(self, out_path: Path | str) -> Dict[str, Any]:
         """Save the full multi-part scene to ``.glb`` or ``.obj``."""
         report = save_mesh(self._model, out_path)

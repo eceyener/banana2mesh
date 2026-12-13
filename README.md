@@ -1,6 +1,6 @@
-# Banana2Mesh v1.3 — Use Gemini Nano Banana to Create 3D Assets
+# Banana2Mesh v1.4 — Use Gemini Nano Banana to Create 3D Assets
 
-**No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped, 50-bone 3-phalanx rigged, combat-animated & XPBD cloth-simulated** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core**, **Gemini Nano Banana 3** multi-view synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
+**No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped, 50-bone 3-phalanx rigged, C++20-animated & XPBD cloth-simulated** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core**, **Gemini Nano Banana 3** multi-view synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
 
 <p align="center">
   <img src="assets/showcase_turntable.gif" alt="Banana2Mesh v1.0 — 360° PBR & Clay Normal-Relief Showcase (No GPU, No 3D AI Model)" width="100%" />
@@ -56,12 +56,37 @@ guides = scene.render_guides("output/guides", layout="6view", tile_res=512)
 plan = scene.paint_with_ai("ivory and rose-gold valkyrie plate", "output/valkyrie_pbr", mode="project", dry_run=True)
 ```
 
-> **Documentation & Runnable Examples:** Browse the full [v1.3 Documentation](docs/index.md) ([Python SDK](docs/python-sdk.md), [CAD Kernel](docs/cad-kernel.md), [Parametric Character](docs/parametric-character.md), [Rigging & XPBD Physics](docs/rig-and-physics.md), [Weapon Auto-Grip & Combat](docs/combat-system.md), [Hybrid Workflow](docs/hybrid-guide-workflow.md), [Mesh Toolkit](docs/mesh-toolkit.md), [CLI Reference](docs/cli-reference.md)) and run the zero-cost scripts in [`examples/`](examples/):
+> **Documentation & Runnable Examples:** Browse the full [v1.4 Documentation](docs/index.md) ([Python SDK](docs/python-sdk.md), [CAD Kernel](docs/cad-kernel.md), [Parametric Character](docs/parametric-character.md), [Rigging & XPBD Physics](docs/rig-and-physics.md), [Weapon Auto-Grip & Combat](docs/combat-system.md), [C++20 Animation Library](docs/animation-library.md), [Hybrid Workflow](docs/hybrid-guide-workflow.md), [Mesh Toolkit](docs/mesh-toolkit.md), [CLI Reference](docs/cli-reference.md)) and run the zero-cost scripts in [`examples/`](examples/):
 > - [`examples/01_cad_weapon_assembly.py`](examples/01_cad_weapon_assembly.py)
 > - [`examples/02_parametric_character_studio.py`](examples/02_parametric_character_studio.py)
 > - [`examples/03_hybrid_guide_and_polish.py`](examples/03_hybrid_guide_and_polish.py)
 > - [`examples/04_rig_and_cloth_physics.py`](examples/04_rig_and_cloth_physics.py)
 > - [`examples/05_combat_choreography.py`](examples/05_combat_choreography.py)
+> - [`examples/06_animation_library.py`](examples/06_animation_library.py)
+
+---
+
+## New in v1.4: C++20-Accelerated Python Animation Library (`b2m.animation` & `banana2mesh animate`)
+
+Author, blend, stitch, mirror, polish, and diagnose 50-bone glTF 2.0 skeletal animations directly in Python backed by a **zero-dependency C++20 animation kernel (`cpp/core/anim/`, 12 C11 ABI exports)** — **100% on CPU at `$0`**:
+
+- **Fluent Keyframe Authoring (`b2m.Pose` & `b2m.Clip`)**: Build custom animations with **$C^1$ Shoemake SQUAD** quaternion splines + **Fritsch-Carlson monotone PCHIP** root translation curves, built-in hit-stop holds, pole-safe 2-hand Arm IK, damped multi-joint **Look-At / Aim IK**, floor-plane **foot grounding**, 4× sub-stepped **$\mathrm{SO}(3)$ secondary spring follow-through**, and **zero-phase periodic loop smoothing** (`0.00°` seam).
+- **C++20 Clip Algebra (`blend_clips`, `concat_clips`, `additive_layer`, `mirror_clip`)**: Combine `walk_cycle` legs with `katana_slash_combo` upper body via 16 body-part **`BONE_MASKS`** (`upper_body`, `lower_body`, `arms`, `hands`, `torso`, …), crossfade-stitch multi-move combat sequences seamlessly, layer additive breathing/recoil, and exact-mirror any clip across the sagittal plane (`mirror(mirror(c)) == c`).
+- **Batch C++20 FK & Quality Diagnostics (`eval_fk_batch`, `clip_metrics`)**: Evaluate full 50-bone world & skinning matrices in microseconds and inspect `max_joint_delta_deg`, `max_pelvis_step_mm`, `loop_seam_rot_deg`, and `max_floor_pen_mm` before exporting to `.glb`. → [C++20 Animation Library Guide](docs/animation-library.md)
+
+```bash
+# Masked C++20 blend: walk_cycle legs + katana_slash_combo upper body ($0)
+uv run banana2mesh animate blend valkyrie.glb walk_cycle katana_slash_combo \
+  --mask upper_body -o valkyrie_walk_slash.glb --json
+
+# Crossfade-stitch combat clips + polish with Look-At IK, foot grounding & torso spring ($0)
+uv run banana2mesh animate concat valkyrie.glb \
+  --clips combat_idle_stance,katana_slash_combo,overhead_cleave \
+  --crossfade 0.25 -o valkyrie_combo.glb --json
+uv run banana2mesh animate polish valkyrie_combo.glb combo_sequence \
+  --look-at 0.15,1.55,2.2 --ground-feet --spring-mask torso --smooth-passes 1 \
+  -o valkyrie_polished.glb --json
+```
 
 ---
 

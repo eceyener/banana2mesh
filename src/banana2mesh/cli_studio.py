@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from banana2mesh import cad, character_param as char_mod, combat as combat_mod, hybrid, physics as phys_mod, rig as rig_mod
+from banana2mesh import animation as anim_mod, cad, character_param as char_mod, combat as combat_mod, hybrid, physics as phys_mod, rig as rig_mod
 from banana2mesh.mesh_toolkit.glb_io import SceneModel, load_mesh, save_mesh
 from banana2mesh.presets import DEFAULT_PRESET
 from banana2mesh.providers import DEFAULT_PROVIDER, PROVIDER_REGISTRY
@@ -600,6 +600,149 @@ def _cmd_combat_equip(args: argparse.Namespace) -> int:
     )
 
 
+# ---------------------------------------------------------------------------
+# banana2mesh animate ... (C++20 Animation Library: blend, concat, mirror, smooth, spring, look-at, ground, metrics)
+# ---------------------------------------------------------------------------
+
+def _resolve_cli_clip(scene: SceneModel, ref: str, *, weapon_type: str = "katana", fps: int = 24) -> Any:
+    for a in scene.animations:
+        if a.name == ref:
+            return a
+    if scene.skeleton is None:
+        rig_mod.auto_rig_scene(scene)
+    assert scene.skeleton is not None
+    if ref in combat_mod.COMBAT_MOVES:
+        return anim_mod.from_combat_move(scene.skeleton, ref, weapon_type=weapon_type, fps=fps)
+    if ref in ("idle_breathe", "hero_turn", "walk_cycle", "sword_flourish", "hand_gesture"):
+        return anim_mod.from_rig_clip(scene.skeleton, ref, fps=fps)
+    raise ValueError(
+        f"Animation clip '{ref}' not found in GLB animations {[a.name for a in scene.animations]}, "
+        f"COMBAT_MOVES, or built-in rig clips."
+    )
+
+
+def _cmd_animate_masks(args: argparse.Namespace) -> int:
+    return _emit(
+        {
+            "ok": True,
+            "op": "animate:masks",
+            "masks": {k: list(v) for k, v in anim_mod.BONE_MASKS.items()},
+            "easings": sorted(anim_mod.EASING_MODES.keys()),
+        },
+        args.json,
+    )
+
+
+def _cmd_animate_metrics(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.input)
+    if scene.skeleton is None:
+        raise ValueError("Input .glb has no skeleton.")
+    clip = _resolve_cli_clip(scene, args.clip, fps=args.fps) if args.clip else scene.animations[0]
+    rep = anim_mod.clip_metrics(scene.skeleton, clip, fps=args.fps)
+    return _emit({"ok": True, "op": "animate:metrics", "clip": clip.name, **rep}, args.json)
+
+
+def _cmd_animate_blend(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.input)
+    if scene.skeleton is None:
+        rig_mod.auto_rig_scene(scene)
+    assert scene.skeleton is not None
+    ca = _resolve_cli_clip(scene, args.clip_a, weapon_type=args.weapon_type, fps=args.fps)
+    cb = _resolve_cli_clip(scene, args.clip_b, weapon_type=args.weapon_type, fps=args.fps)
+    out_clip = anim_mod.blend_clips(
+        scene.skeleton, ca, cb, weight=args.weight, mask=args.mask, fps=args.fps, name=args.name
+    )
+    scene.animations.append(out_clip)
+    rep = anim_mod.clip_metrics(scene.skeleton, out_clip, fps=args.fps)
+    out_info = save_mesh(scene, args.out)
+    return _emit(
+        {"ok": True, "op": "animate:blend", "clip": out_clip.name, "metrics": rep, "output": out_info},
+        args.json,
+    )
+
+
+def _cmd_animate_concat(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.input)
+    if scene.skeleton is None:
+        rig_mod.auto_rig_scene(scene)
+    assert scene.skeleton is not None
+    names = [s.strip() for s in args.clips.split(",") if s.strip()]
+    clips = [_resolve_cli_clip(scene, n, weapon_type=args.weapon_type, fps=args.fps) for n in names]
+    out_clip = anim_mod.concat_clips(
+        scene.skeleton,
+        clips,
+        crossfade_s=args.crossfade,
+        fps=args.fps,
+        loop=not bool(args.no_loop),
+        name=args.name,
+    )
+    scene.animations.append(out_clip)
+    rep = anim_mod.clip_metrics(scene.skeleton, out_clip, fps=args.fps)
+    out_info = save_mesh(scene, args.out)
+    return _emit(
+        {"ok": True, "op": "animate:concat", "clip": out_clip.name, "metrics": rep, "output": out_info},
+        args.json,
+    )
+
+
+def _cmd_animate_mirror(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.input)
+    if scene.skeleton is None:
+        rig_mod.auto_rig_scene(scene)
+    assert scene.skeleton is not None
+    src = _resolve_cli_clip(scene, args.clip, weapon_type=args.weapon_type, fps=args.fps)
+    out_clip = anim_mod.mirror_clip(scene.skeleton, src, fps=args.fps, name=args.name)
+    scene.animations.append(out_clip)
+    rep = anim_mod.clip_metrics(scene.skeleton, out_clip, fps=args.fps)
+    out_info = save_mesh(scene, args.out)
+    return _emit(
+        {"ok": True, "op": "animate:mirror", "clip": out_clip.name, "metrics": rep, "output": out_info},
+        args.json,
+    )
+
+
+def _cmd_animate_polish(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.input)
+    if scene.skeleton is None:
+        rig_mod.auto_rig_scene(scene)
+    assert scene.skeleton is not None
+    clip = _resolve_cli_clip(scene, args.clip, weapon_type=args.weapon_type, fps=args.fps)
+    loop = not bool(args.no_loop)
+    if args.look_at:
+        tgt = tuple(float(x) for x in args.look_at.split(","))
+        clip = anim_mod.apply_look_at(scene.skeleton, clip, tgt, weight=args.look_weight, fps=args.fps, name=args.name)
+    if args.ground_feet:
+        clip = anim_mod.ground_clip_feet(scene.skeleton, clip, fps=args.fps, name=args.name)
+    if args.spring_mask:
+        clip = anim_mod.apply_spring_follow(
+            scene.skeleton,
+            clip,
+            mask=args.spring_mask,
+            freq_hz=args.spring_freq,
+            damping_ratio=args.spring_damping,
+            loop=loop,
+            fps=args.fps,
+            name=args.name,
+        )
+    if args.smooth_passes > 0:
+        clip = anim_mod.smooth_clip(
+            scene.skeleton,
+            clip,
+            passes=args.smooth_passes,
+            strength=args.smooth_strength,
+            loop=loop,
+            fps=args.fps,
+            name=args.name,
+        )
+    scene.animations.append(clip)
+    rep = anim_mod.clip_metrics(scene.skeleton, clip, fps=args.fps)
+    out_info = save_mesh(scene, args.out)
+    return _emit(
+        {"ok": True, "op": "animate:polish", "clip": clip.name, "metrics": rep, "output": out_info},
+        args.json,
+    )
+
+
 def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Attach `cad`, `char`, and `hybrid` subcommand groups to the main banana2mesh CLI."""
     # 1) cad
@@ -915,3 +1058,75 @@ def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.A
     p_ce.add_argument("-o", "--out", required=True, help="Output rigged/posed combat .glb.")
     p_ce.add_argument("--json", action="store_true")
     p_ce.set_defaults(func=_cmd_combat_equip)
+
+    # 7) animate (C++20-accelerated Python animation library: masks, metrics, blend, concat, mirror, polish)
+    p_an = subparsers.add_parser(
+        "animate",
+        help="C++20-accelerated glTF 2.0 animation composition: masked blend, crossfade concat, mirror, spring, look-at, foot-grounding & metrics ($0).",
+    )
+    ansub = p_an.add_subparsers(dest="animate_action", required=True)
+
+    p_am = ansub.add_parser("masks", help="List built-in body-part bone masks and C++20 easing/SQUAD modes.")
+    p_am.add_argument("--json", action="store_true")
+    p_am.set_defaults(func=_cmd_animate_masks)
+
+    p_amet = ansub.add_parser("metrics", help="Compute C++20 clip smoothness, angular velocity, loop seam & floor clearance diagnostics.")
+    p_amet.add_argument("input", help="Input animated .glb.")
+    p_amet.add_argument("--clip", default=None, help="Clip name (defaults to first embedded clip).")
+    p_amet.add_argument("--fps", type=int, default=24)
+    p_amet.add_argument("--json", action="store_true")
+    p_amet.set_defaults(func=_cmd_animate_metrics)
+
+    p_ab = ansub.add_parser("blend", help="Masked C++20 geodesic SLERP blend of two clips (e.g. walk_cycle + katana_slash_combo).")
+    p_ab.add_argument("input", help="Input character .glb.")
+    p_ab.add_argument("clip_a", help="Base clip name (embedded, COMBAT_MOVES, or rig ANIMATION_CLIPS).")
+    p_ab.add_argument("clip_b", help="Overlay clip name.")
+    p_ab.add_argument("--weight", type=float, default=1.0, help="Overlay blend weight [0..1] (default: 1.0).")
+    p_ab.add_argument("--mask", default="upper_body", help="Bone mask preset (default: upper_body).")
+    p_ab.add_argument("--weapon-type", default="katana")
+    p_ab.add_argument("--fps", type=int, default=24)
+    p_ab.add_argument("--name", default=None, help="Output clip name.")
+    p_ab.add_argument("-o", "--out", required=True, help="Output .glb path.")
+    p_ab.add_argument("--json", action="store_true")
+    p_ab.set_defaults(func=_cmd_animate_blend)
+
+    p_ac = ansub.add_parser("concat", help="Crossfade-stitch multiple clips seamlessly in C++20.")
+    p_ac.add_argument("input", help="Input character .glb.")
+    p_ac.add_argument("--clips", required=True, help="Comma-separated clip names in sequence.")
+    p_ac.add_argument("--crossfade", type=float, default=0.22, help="Crossfade overlap in seconds (default: 0.22).")
+    p_ac.add_argument("--weapon-type", default="katana")
+    p_ac.add_argument("--fps", type=int, default=24)
+    p_ac.add_argument("--no-loop", action="store_true")
+    p_ac.add_argument("--name", default="combo_sequence")
+    p_ac.add_argument("-o", "--out", required=True, help="Output .glb path.")
+    p_ac.add_argument("--json", action="store_true")
+    p_ac.set_defaults(func=_cmd_animate_concat)
+
+    p_amir = ansub.add_parser("mirror", help="Exact C++20 sagittal L<->R mirror of an animation clip.")
+    p_amir.add_argument("input", help="Input character .glb.")
+    p_amir.add_argument("clip", help="Clip name to mirror.")
+    p_amir.add_argument("--weapon-type", default="katana")
+    p_amir.add_argument("--fps", type=int, default=24)
+    p_amir.add_argument("--name", default=None)
+    p_amir.add_argument("-o", "--out", required=True, help="Output .glb path.")
+    p_amir.add_argument("--json", action="store_true")
+    p_amir.set_defaults(func=_cmd_animate_mirror)
+
+    p_ap = ansub.add_parser("polish", help="Apply C++20 Look-At IK, foot grounding, secondary spring follow-through & zero-phase smoothing.")
+    p_ap.add_argument("input", help="Input character .glb.")
+    p_ap.add_argument("clip", help="Clip name to polish.")
+    p_ap.add_argument("--look-at", default=None, help="World target x,y,z for damped Aim/Look-At IK.")
+    p_ap.add_argument("--look-weight", type=float, default=0.7)
+    p_ap.add_argument("--ground-feet", action="store_true", help="Enable C++20 floor-plane foot grounding & 2-bone leg IK.")
+    p_ap.add_argument("--spring-mask", default=None, help="Optional bone mask preset (e.g. torso, head_neck) for damped spring follow-through.")
+    p_ap.add_argument("--spring-freq", type=float, default=4.5)
+    p_ap.add_argument("--spring-damping", type=float, default=0.72)
+    p_ap.add_argument("--smooth-passes", type=int, default=1)
+    p_ap.add_argument("--smooth-strength", type=float, default=0.65)
+    p_ap.add_argument("--weapon-type", default="katana")
+    p_ap.add_argument("--fps", type=int, default=24)
+    p_ap.add_argument("--no-loop", action="store_true")
+    p_ap.add_argument("--name", default=None)
+    p_ap.add_argument("-o", "--out", required=True, help="Output .glb path.")
+    p_ap.add_argument("--json", action="store_true")
+    p_ap.set_defaults(func=_cmd_animate_polish)

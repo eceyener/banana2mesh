@@ -1,9 +1,10 @@
-"""Banana2Mesh v1.3: Hybrid CAD, Parametric Character, 50-Bone Hands, Weapon Auto-Grip, Combat IK & XPBD Studio."""
+"""Banana2Mesh v1.4: Hybrid CAD, Parametric Character, 50-Bone Hands, C++20 Animation Library, Combat IK & XPBD Studio."""
 from __future__ import annotations
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
-from banana2mesh import cad, character, character_param, combat, hybrid, physics, rig
+from banana2mesh import animation, cad, character, character_param, combat, hybrid, physics, rig
+from banana2mesh.animation import BoneMask, Clip, ClipBuilder, Keyframe, Pose
 from banana2mesh.character_param import BodyParams
 from banana2mesh.combat import CombatMoveSpec, WeaponAnalysis, WeaponProfile
 from banana2mesh.mesh_toolkit.glb_io import AnimationClip, SkeletonData
@@ -18,17 +19,23 @@ __all__ = [
     "__version__",
     "AnimationClip",
     "BodyParams",
+    "BoneMask",
+    "Clip",
+    "ClipBuilder",
     "CombatMoveSpec",
     "DEFAULT_PRESET",
+    "Keyframe",
     "MaterialPreset",
     "Mesh",
     "PRESETS",
+    "Pose",
     "Preset",
     "Scene",
     "SkeletonData",
     "Studio",
     "WeaponAnalysis",
     "WeaponProfile",
+    "animation",
     "build_cpp",
     "cad",
     "character",
