@@ -1,12 +1,13 @@
-"""Banana2Mesh v1.2: Hybrid Procedural CAD, Parametric Character, 40-Bone Rigging, Combat IK & XPBD Cloth/Hair 3D Studio."""
+"""Banana2Mesh v1.3: Hybrid Procedural CAD, Parametric Character, 50-Bone 3-Phalanx Rigging, Combat IK, Anti-Penetration XPBD & AI Keyframe Motion Studio."""
 from __future__ import annotations
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
-from banana2mesh import cad, character, character_param, combat, hybrid, physics, rig
+from banana2mesh import cad, character, character_param, combat, hybrid, motion, physics, rig
 from banana2mesh.character_param import BodyParams
 from banana2mesh.combat import CombatMoveSpec, WeaponAnalysis, WeaponProfile
 from banana2mesh.mesh_toolkit.glb_io import AnimationClip, SkeletonData
+from banana2mesh.motion import FittedKeyframePose, KeyframeLandmarks
 from banana2mesh.native import find_native_core, is_native_core_available
 from banana2mesh.physics import MaterialPreset
 from banana2mesh.presets import DEFAULT_PRESET, PRESETS, Preset, get_preset
@@ -20,6 +21,8 @@ __all__ = [
     "BodyParams",
     "CombatMoveSpec",
     "DEFAULT_PRESET",
+    "FittedKeyframePose",
+    "KeyframeLandmarks",
     "MaterialPreset",
     "Mesh",
     "PRESETS",
@@ -40,6 +43,7 @@ __all__ = [
     "hybrid",
     "is_native_core_available",
     "list_providers",
+    "motion",
     "physics",
     "reconstruct_mesh",
     "rig",

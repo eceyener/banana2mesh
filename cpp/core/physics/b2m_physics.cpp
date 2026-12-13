@@ -861,19 +861,19 @@ void computeRigWeights(
 
         const float x_left = pos.x * left_x_sign;
 
-        // Articulated finger bones: tight local capsule envelope & strict side gating
+        // Articulated 3-phalanx finger bones: smooth organic MCP/PIP/DIP joint falloff & strict side gating
         if (is_finger) {
             const bool is_left_f = (g >= 10 && g <= 14);
             if ((is_left_f && x_left < 0.0f) || (!is_left_f && x_left > 0.0f) || dist > 0.045f) {
                 out_d_eff = 100.0f;
                 return 0.0f;
             }
-            if (raw_proj < -0.005f) {
-                d_eff += ((-raw_proj - 0.005f) / r) * 2.0f;
+            if (raw_proj < -0.006f) {
+                d_eff += ((-raw_proj - 0.006f) / r) * 1.65f;
             }
             out_d_eff = d_eff;
-            const float d2 = d_eff * d_eff;
-            return 1.0f / (d2 * d2 + 1e-5f);
+            const float d3 = d_eff * d_eff * d_eff;
+            return 1.0f / (d3 + 1.5e-4f);
         }
 
         // Left / Right cross-bleed prevention
@@ -1809,6 +1809,164 @@ void XpbdSolver::getPositions(float* out_pos, int32_t n_verts) const {
         out_pos[3 * v + 1] = p.y;
         out_pos[3 * v + 2] = p.z;
     }
+}
+
+// ----------------------------------------------------------------------------
+// Posed Garment / Armor Anti-Penetration Projection (UV-Seam Safe)
+// ----------------------------------------------------------------------------
+
+int32_t resolvePenetration(
+    const float* in_pos, int32_t n_verts,
+    const uint32_t* tris, int32_t n_tris,
+    const B2mCapsule* capsules, int32_t n_capsules,
+    const float* pin_weights,
+    float clearance,
+    int32_t relax_iters,
+    float stiffness,
+    float* out_pos) {
+    if (!in_pos || !out_pos || n_verts <= 0) return 0;
+    if (!capsules || n_capsules <= 0) {
+        for (int32_t i = 0; i < n_verts * 3; ++i) out_pos[i] = in_pos[i];
+        return 0;
+    }
+
+    const WeldMap wm = buildWeldMap(in_pos, n_verts, 1e-5f);
+    const int32_t np = wm.n_particles;
+    const auto adj = buildCanonicalAdjacency(np, wm.vert_to_particle, n_verts, tris, n_tris);
+
+    std::vector<Vec3> orig = wm.canonical_pos;
+    std::vector<Vec3> cur = orig;
+    std::vector<Vec3> tmp(static_cast<size_t>(np));
+
+    std::vector<float> free_w(static_cast<size_t>(np), 1.0f);
+    if (pin_weights) {
+        std::vector<float> max_pin(static_cast<size_t>(np), 0.0f);
+        for (int32_t v = 0; v < n_verts; ++v) {
+            const uint32_t pid = wm.vert_to_particle[static_cast<size_t>(v)];
+            float pw = std::clamp(pin_weights[v], 0.0f, 1.0f);
+            if (!std::isfinite(pw)) pw = 0.0f;
+            if (pw > max_pin[pid]) max_pin[pid] = pw;
+        }
+        for (int32_t i = 0; i < np; ++i) {
+            free_w[static_cast<size_t>(i)] = 1.0f - max_pin[static_cast<size_t>(i)];
+        }
+    }
+
+    std::vector<uint8_t> hit(static_cast<size_t>(np), 0);
+    std::vector<uint8_t> active(static_cast<size_t>(np), 0);
+    const float clr = std::max(clearance, 0.0f);
+    const float stiff = std::clamp(stiffness, 0.0f, 0.95f);
+
+    auto project_all = [&](bool record_hits) -> int32_t {
+        int32_t n_pushed = 0;
+        for (int32_t i = 0; i < np; ++i) {
+            const float fw = free_w[static_cast<size_t>(i)];
+            if (fw <= 1e-4f) continue;
+            Vec3 p = cur[static_cast<size_t>(i)];
+            bool moved = false;
+
+            for (int32_t ci = 0; ci < n_capsules; ++ci) {
+                const B2mCapsule& c = capsules[ci];
+                const Vec3 a{c.p0[0], c.p0[1], c.p0[2]};
+                const Vec3 b{c.p1[0], c.p1[1], c.p1[2]};
+                const Vec3 ab = b - a;
+                const float len2 = lengthSq(ab);
+                float t = 0.0f;
+                if (len2 > 1e-10f) {
+                    t = std::clamp(dot(p - a, ab) / len2, 0.0f, 1.0f);
+                }
+                const Vec3 q = a + ab * t;
+                const float rad = (c.r0 + (c.r1 - c.r0) * t) + clr;
+                const Vec3 diff = p - q;
+                const float d2 = lengthSq(diff);
+                if (d2 < rad * rad) {
+                    Vec3 nrm;
+                    if (d2 > 1e-12f) {
+                        nrm = diff * (1.0f / std::sqrt(d2));
+                    } else {
+                        // Deterministic radial fallback orthogonal to capsule axis
+                        Vec3 up = (std::abs(ab.y) < 0.9f * std::sqrt(len2 + 1e-12f)) ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
+                        Vec3 cr = cross(ab, up);
+                        const float cr_len = length(cr);
+                        nrm = (cr_len > 1e-6f) ? (cr * (1.0f / cr_len)) : Vec3{0.0f, 0.0f, 1.0f};
+                    }
+                    const Vec3 target_p = q + nrm * rad;
+                    p = p + (target_p - p) * fw;
+                    moved = true;
+                }
+            }
+
+            if (moved) {
+                cur[static_cast<size_t>(i)] = p;
+                ++n_pushed;
+                if (record_hits) {
+                    hit[static_cast<size_t>(i)] = 1;
+                    active[static_cast<size_t>(i)] = 1;
+                }
+            }
+        }
+        return n_pushed;
+    };
+
+    const int32_t initial_pushed = project_all(true);
+    if (initial_pushed == 0) {
+        for (int32_t i = 0; i < n_verts * 3; ++i) out_pos[i] = in_pos[i];
+        return 0;
+    }
+
+    // Expand active relaxation halo by 2 rings around penetrating particles so transition stays silky smooth
+    for (int ring = 0; ring < 2; ++ring) {
+        std::vector<uint8_t> next_active = active;
+        for (int32_t i = 0; i < np; ++i) {
+            if (!active[static_cast<size_t>(i)]) continue;
+            for (uint32_t nb : adj[static_cast<size_t>(i)]) {
+                next_active[nb] = 1;
+            }
+        }
+        active.swap(next_active);
+    }
+
+    const int32_t iters = std::clamp(relax_iters, 0, 24);
+    for (int32_t it = 0; it < iters; ++it) {
+        for (int32_t i = 0; i < np; ++i) {
+            if (!active[static_cast<size_t>(i)] || free_w[static_cast<size_t>(i)] <= 1e-4f || adj[static_cast<size_t>(i)].empty()) {
+                tmp[static_cast<size_t>(i)] = cur[static_cast<size_t>(i)];
+                continue;
+            }
+            const auto& nbrs = adj[static_cast<size_t>(i)];
+            Vec3 avg{0.0f, 0.0f, 0.0f};
+            for (uint32_t nb : nbrs) avg += cur[nb];
+            avg *= (1.0f / static_cast<float>(nbrs.size()));
+
+            // Smooth halo smoothly while keeping hit particles anchored outside capsules
+            const float smooth_w = hit[static_cast<size_t>(i)] ? 0.32f : 0.45f;
+            Vec3 blended = cur[static_cast<size_t>(i)] * (1.0f - smooth_w) + avg * smooth_w;
+            if (!hit[static_cast<size_t>(i)] && stiff > 0.0f) {
+                blended = blended * (1.0f - stiff * 0.35f) + orig[static_cast<size_t>(i)] * (stiff * 0.35f);
+            }
+            tmp[static_cast<size_t>(i)] = blended;
+        }
+        cur.swap(tmp);
+        project_all(true);
+    }
+
+    // Final hard projection pass guarantees zero residual penetration
+    project_all(false);
+
+    int32_t total_displaced = 0;
+    for (int32_t i = 0; i < np; ++i) {
+        if (lengthSq(cur[static_cast<size_t>(i)] - orig[static_cast<size_t>(i)]) > 1e-10f) {
+            ++total_displaced;
+        }
+    }
+    for (int32_t v = 0; v < n_verts; ++v) {
+        const uint32_t pid = wm.vert_to_particle[static_cast<size_t>(v)];
+        const Vec3& p = cur[pid];
+        out_pos[3 * v + 0] = p.x;
+        out_pos[3 * v + 1] = p.y;
+        out_pos[3 * v + 2] = p.z;
+    }
+    return total_displaced;
 }
 
 } // namespace b2m::physics

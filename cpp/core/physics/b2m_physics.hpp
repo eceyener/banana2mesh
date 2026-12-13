@@ -47,6 +47,18 @@ void skinMesh(
     int32_t use_dqs,
     float* out_pos, float* out_nrm);
 
+// Pushes posed garment/armor vertices cleanly outside tapered collision capsules with UV-seam welding
+// and local tangential Laplacian relaxation. Returns number of displaced canonical particles.
+int32_t resolvePenetration(
+    const float* in_pos, int32_t n_verts,
+    const uint32_t* tris, int32_t n_tris,
+    const B2mCapsule* capsules, int32_t n_capsules,
+    const float* pin_weights,
+    float clearance,
+    int32_t relax_iters,
+    float stiffness,
+    float* out_pos);
+
 struct DistConstraint {
     uint32_t a = 0;
     uint32_t b = 0;

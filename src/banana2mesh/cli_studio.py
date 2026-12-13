@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from banana2mesh import cad, character_param as char_mod, combat as combat_mod, hybrid, physics as phys_mod, rig as rig_mod
+from banana2mesh import cad, character_param as char_mod, combat as combat_mod, hybrid, motion as motion_mod, physics as phys_mod, rig as rig_mod
 from banana2mesh.mesh_toolkit.glb_io import SceneModel, load_mesh, save_mesh
 from banana2mesh.presets import DEFAULT_PRESET
 from banana2mesh.providers import DEFAULT_PROVIDER, PROVIDER_REGISTRY
@@ -600,6 +600,68 @@ def _cmd_combat_equip(args: argparse.Namespace) -> int:
     )
 
 
+# ---------------------------------------------------------------------------
+# banana2mesh motion ... (Nano Banana 3 Master Keyframes -> 3D Animation)
+# ---------------------------------------------------------------------------
+
+def _cmd_motion_keyframe_anim(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.character)
+    rp = _load_optional_rig_profile(args.rig_profile)
+    anim_scene, info = motion_mod.generate_ai_animation(
+        scene,
+        args.prompt,
+        args.out_dir,
+        rig_profile=rp,
+        num_keyframes=args.frames,
+        dual_view=bool(args.dual_view),
+        duration=args.duration,
+        fps=args.fps,
+        loop=not bool(args.no_loop),
+        preset=args.preset,
+        provider_name=args.provider,
+        weapon_type=args.weapon_type,
+        two_hand_ik=True if args.two_hand_ik else None,
+        landmarks_json=args.landmarks,
+        sheet_png=args.sheet,
+        clip_name=args.clip_name,
+        dry_run=bool(args.dry_run),
+    )
+    payload: Dict[str, Any] = {"ok": True, "op": "motion:keyframe-anim", **info}
+    if not args.dry_run and args.out:
+        payload["output"] = save_mesh(anim_scene, args.out)
+    return _emit(payload, args.json)
+
+
+def _cmd_motion_fit(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.character)
+    rp = _load_optional_rig_profile(args.rig_profile)
+    out_dir = Path(args.out).parent
+    anim_scene, info = motion_mod.generate_ai_animation(
+        scene,
+        motion_prompt="offline_fit",
+        out_dir=out_dir,
+        rig_profile=rp,
+        duration=args.duration,
+        fps=args.fps,
+        loop=not bool(args.no_loop),
+        weapon_type=args.weapon_type,
+        two_hand_ik=True if args.two_hand_ik else None,
+        landmarks_json=args.landmarks,
+        clip_name=args.clip_name,
+        dry_run=False,
+    )
+    out_info = save_mesh(anim_scene, args.out)
+    return _emit(
+        {
+            "ok": True,
+            "op": "motion:fit",
+            **info,
+            "output": out_info,
+        },
+        args.json,
+    )
+
+
 def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Attach `cad`, `char`, and `hybrid` subcommand groups to the main banana2mesh CLI."""
     # 1) cad
@@ -915,3 +977,52 @@ def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.A
     p_ce.add_argument("-o", "--out", required=True, help="Output rigged/posed combat .glb.")
     p_ce.add_argument("--json", action="store_true")
     p_ce.set_defaults(func=_cmd_combat_equip)
+
+    # 7) motion (Nano Banana 3 Master Keyframe Sheet -> 50-Bone 3D glTF 2.0 Animation)
+    p_mot = subparsers.add_parser(
+        "motion",
+        help="Generate 50-bone 3D glTF 2.0 animations from Nano Banana 3 Master Keyframe sheets or offline landmark JSON.",
+    )
+    msub = p_mot.add_subparsers(dest="motion_action", required=True)
+
+    p_mka = msub.add_parser(
+        "keyframe-anim",
+        help="Generate a Nano Banana 3 Master Keyframe Action Sheet, extract 3D IK poses, and export a smooth glTF 2.0 animation.",
+    )
+    p_mka.add_argument("character", help="Input character .glb.")
+    p_mka.add_argument("prompt", help="Motion / action choreography prompt (e.g. 'spinning valkyrie heel kick').")
+    p_mka.add_argument("--out-dir", required=True, help="Output directory for reference, keyframe sheet & extracted landmarks.")
+    p_mka.add_argument("-o", "--out", default=None, help="Output animated .glb path (optional during --dry-run).")
+    p_mka.add_argument("--rig-profile", default=None, help="Optional rig_profile.json.")
+    p_mka.add_argument("--frames", type=int, choices=[4, 6], default=6, help="Number of master keyframes (4 or 6; default: 6).")
+    p_mka.add_argument("--dual-view", action="store_true", help="Generate paired Front+Side ortho keyframes for triangulated 3D depth.")
+    p_mka.add_argument("--duration", type=float, default=2.4, help="Output clip duration in seconds (default: 2.4).")
+    p_mka.add_argument("--fps", type=int, default=24, help="Output spline sample rate in FPS (default: 24).")
+    p_mka.add_argument("--no-loop", action="store_true", help="Do not wrap back to keyframe 0 at clip end.")
+    p_mka.add_argument("--preset", choices=["draft", "standard", "ultra-4k"], default="standard")
+    p_mka.add_argument("--provider", choices=list(PROVIDER_REGISTRY.keys()), default=DEFAULT_PROVIDER)
+    p_mka.add_argument("--weapon-type", default=None, choices=sorted(combat_mod.WEAPON_PROFILES.keys()))
+    p_mka.add_argument("--two-hand-ik", action="store_true")
+    p_mka.add_argument("--sheet", default=None, help="Reuse an existing master keyframe sheet PNG (skips Nano Banana 3 call).")
+    p_mka.add_argument("--landmarks", default=None, help="Fit directly from an existing landmarks JSON ($0 offline).")
+    p_mka.add_argument("--clip-name", default="ai_keyframe_motion")
+    p_mka.add_argument("--dry-run", action="store_true", help="Preview reference render, prompt & cost without API calls ($0).")
+    p_mka.add_argument("--json", action="store_true")
+    p_mka.set_defaults(func=_cmd_motion_keyframe_anim)
+
+    p_mf = msub.add_parser(
+        "fit",
+        help="Fit a 50-bone glTF 2.0 animation directly from an offline landmarks JSON ($0).",
+    )
+    p_mf.add_argument("character", help="Input character .glb.")
+    p_mf.add_argument("--landmarks", required=True, help="Path to extracted/authored keyframe landmarks JSON.")
+    p_mf.add_argument("--rig-profile", default=None)
+    p_mf.add_argument("--duration", type=float, default=2.4)
+    p_mf.add_argument("--fps", type=int, default=24)
+    p_mf.add_argument("--no-loop", action="store_true")
+    p_mf.add_argument("--weapon-type", default=None, choices=sorted(combat_mod.WEAPON_PROFILES.keys()))
+    p_mf.add_argument("--two-hand-ik", action="store_true")
+    p_mf.add_argument("--clip-name", default="ai_keyframe_motion")
+    p_mf.add_argument("-o", "--out", required=True, help="Output animated .glb.")
+    p_mf.add_argument("--json", action="store_true")
+    p_mf.set_defaults(func=_cmd_motion_fit)

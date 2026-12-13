@@ -246,4 +246,43 @@ B2M_API int32_t b2m_xpbd_get_positions(B2mXpbdHandle h, float* out_pos, int32_t 
     }
 }
 
+B2M_API int32_t b2m_phys_resolve_penetration(
+    const float* in_pos, int32_t n_verts,
+    const uint32_t* tris, int32_t n_tris,
+    const B2mCapsule* capsules, int32_t n_capsules,
+    const float* pin_weights,
+    float clearance,
+    int32_t relax_iters,
+    float stiffness,
+    float* out_pos) {
+    clear_error();
+    if (!in_pos || !out_pos) {
+        set_error("b2m_phys_resolve_penetration: in_pos or out_pos is NULL");
+        return -1;
+    }
+    if (n_verts <= 0) {
+        set_error("b2m_phys_resolve_penetration: n_verts must be > 0");
+        return -1;
+    }
+    if (n_tris < 0 || (n_tris > 0 && !tris)) {
+        set_error("b2m_phys_resolve_penetration: invalid tris buffer");
+        return -1;
+    }
+    if (n_capsules < 0 || (n_capsules > 0 && !capsules)) {
+        set_error("b2m_phys_resolve_penetration: invalid capsules buffer");
+        return -1;
+    }
+    try {
+        return b2m::physics::resolvePenetration(
+            in_pos, n_verts, tris, n_tris, capsules, n_capsules,
+            pin_weights, clearance, relax_iters, stiffness, out_pos);
+    } catch (const std::exception& e) {
+        set_error(e.what());
+        return -2;
+    } catch (...) {
+        set_error("Unknown exception in b2m_phys_resolve_penetration");
+        return -3;
+    }
+}
+
 } // extern "C"

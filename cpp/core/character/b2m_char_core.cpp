@@ -1587,11 +1587,11 @@ Mesh buildBareCalfAndFoot(const BodyParams& bp, int side) {
 }
 
 // ============================================================================
-// 4. FINE-ART SEAMLESS ARTICULATED 5-FINGER ANIME HANDS (ZERO SEAMS, ZERO PEGS!)
-//    - Seamless oval wrist entry + sculpted MCP knuckle domes + concave palm + thenar/hypothenar pads
-//    - Smoothly tapered palm edge melting cleanly into flared finger roots (no boxy palm ledge!)
-//    - 20x16 3-phalanx fingers with distinct PIP/DIP joints, fleshy pads, nail beds & softly rounded tips!
-//    - Rotated opposable thumb seamlessly emerging out of sculpted Thenar Eminence!
+// 4. FINE-ART SEAMLESS ARTICULATED 5-FINGER ANIME HANDS (v1.3 SCULPTED!)
+//    - Seamless oval wrist + ulnar styloid + sculpted MCP knuckle domes + concave palm + palmar crease
+//    - Fuller distal metacarpal arch enveloping finger roots (zero peg-in-socket crease at 90° flexion!)
+//    - Interdigital web saddles (Index-Middle-Ring-Pinky) + sculpted Thumb-Index purlicue web
+//    - 25x20 high-res 3-phalanx fingers with distinct PIP/DIP knuckles, fleshy pads & raised fingernail plates
 // ============================================================================
 Mesh buildHand(const BodyParams& bp, int side, int pose) {
   const bool fem = (bp.gender == 0);
@@ -1600,28 +1600,31 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
 
   Mesh hand;
 
-  // ---- A. SEAMLESS SCULPTED METACARPAL PALM (Tapers Gracefully Into Finger Roots!) ----
+  // ---- A. SEAMLESS SCULPTED METACARPAL PALM (Envelops Knuckle Roots Cleanly!) ----
   const float palmLen = 0.077f * sc;
-  const float wristRx = fem ? 0.0190f : 0.0235f;
-  const float wristRz = fem ? 0.0265f : 0.0320f;
-  const float palmThick = 0.0138f * sc;
-  const float palmHalfW = 0.0385f * sc;
+  const float wristRx = fem ? 0.0185f : 0.0230f;
+  const float wristRz = fem ? 0.0260f : 0.0315f;
+  const float palmThick = 0.0144f * sc;
+  const float palmHalfW = 0.0392f * sc;
 
   const float mcpZ[4] = { +0.0285f, +0.0098f, -0.0092f, -0.0280f };
 
-  const int nP = 20, nR = 30;
+  const int nP = 24, nR = 36;
   std::vector<std::vector<Vec3>> prings(nP + 1);
   std::vector<std::vector<Vec2>> puvs(nP + 1);
   for (int iy = 0; iy <= nP; ++iy) {
     float t = float(iy) / float(nP);
-    // Smooth wrist overlap (+0.015) down cleanly to knuckle arch (-palmLen)
-    float y = lerpf(0.015f, -palmLen, t);
-    float wristCap = (t < 0.05f) ? lerpf(0.90f, 1.0f, t / 0.05f) : 1.0f;
-    // Smoothly taper palm thickness into proximal finger radius (~7mm) -> zero dorsal ledge!
-    float distalSlim = (t > 0.68f) ? lerpf(1.0f, 0.48f, smoothstep(0.68f, 1.0f, t)) : 1.0f;
-    float rx = lerpf(wristRx, palmThick, smoothstep(0.0f, 0.56f, t)) * wristCap * distalSlim;
-    float rz = lerpf(wristRz, palmHalfW, smoothstep(0.0f, 0.68f, t)) * wristCap * (t > 0.86f ? lerpf(1.0f, 0.85f, (t - 0.86f) / 0.14f) : 1.0f);
-    float cupX = inward * (0.0052f * sc * t * t);
+    // Smooth wrist overlap (+0.015) down cleanly past knuckle arch (-palmLen - 0.004)
+    float y = lerpf(0.015f, -palmLen - 0.004f * sc, t);
+    float wristCap = (t < 0.06f) ? lerpf(0.88f, 1.0f, t / 0.06f) : 1.0f;
+    // Stay fuller through MCP knuckle zone (t=0.88) so finger roots stay buried inside knuckle domes,
+    // then close gracefully into a rounded distal saddle!
+    float distalSlim = (t > 0.78f) ? lerpf(1.0f, 0.68f, smoothstep(0.78f, 0.96f, t)) : 1.0f;
+    float tipRound = (t > 0.93f) ? lerpf(1.0f, 0.52f, smoothstep(0.93f, 1.0f, t)) : 1.0f;
+    float rx = lerpf(wristRx, palmThick, smoothstep(0.0f, 0.52f, t)) * wristCap * distalSlim * tipRound;
+    float rz = lerpf(wristRz, palmHalfW, smoothstep(0.0f, 0.64f, t)) * wristCap *
+               (t > 0.88f ? lerpf(1.0f, 0.84f, smoothstep(0.88f, 1.0f, t)) : 1.0f);
+    float cupX = inward * (0.0054f * sc * t * t);
 
     prings[iy].resize(nR + 1);
     puvs[iy].resize(nR + 1);
@@ -1639,34 +1642,42 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
       float isThumbSide = smoothstep(-0.08f, 0.88f, ca);
       float isPinkySide = smoothstep(-0.08f, 0.88f, -ca);
 
-      // Concave Palmar Hollow + Lush Thenar & Hypothenar Muscle Pads!
-      float palmHollow = gauss(t - 0.54f, 0.22f) * gauss(ca, 0.45f) * isPalm;
-      px -= inward * (0.0044f * sc * palmHollow);
+      // Concave Palmar Hollow + Sculpted Palmar Flexion Crease + Lush Thenar & Hypothenar Pads
+      float palmHollow = gauss(t - 0.52f, 0.22f) * gauss(ca, 0.44f) * isPalm;
+      px -= inward * (0.0046f * sc * palmHollow);
 
-      float thenar = gauss(t - 0.42f, 0.24f) * isPalm * isThumbSide;
-      px += inward * (0.0098f * sc * thenar);
-      pz += 0.0055f * sc * thenar;
+      // Subtle anatomical heart/head palmar flexion crease across distal palm
+      float creaseLine = gauss((t - 0.72f) + 0.08f * ca, 0.042f) * isPalm * (1.0f - 0.35f * ca * ca);
+      px -= inward * (0.0014f * sc * creaseLine);
+
+      float thenar = gauss(t - 0.40f, 0.24f) * isPalm * isThumbSide;
+      px += inward * (0.0108f * sc * thenar);
+      pz += 0.0062f * sc * thenar;
 
       float hypothenar = gauss(t - 0.48f, 0.25f) * isPalm * isPinkySide;
-      px += inward * (0.0052f * sc * hypothenar);
+      px += inward * (0.0058f * sc * hypothenar);
 
-      float distalPad = gauss(t - 0.84f, 0.11f) * isPalm * (1.0f - 0.25f * ca * ca);
-      px += inward * (0.0032f * sc * distalPad);
+      float distalPad = gauss(t - 0.83f, 0.11f) * isPalm * (1.0f - 0.22f * ca * ca);
+      px += inward * (0.0038f * sc * distalPad);
 
-      // Sculpted Dorsal MCP Knuckle Domes + Subtle Metacarpal Tendons!
-      float knuckleBand = gauss(t - 0.88f, 0.095f) * isDorsal;
-      float tendonBand  = smoothstep(0.18f, 0.54f, t) * smoothstep(0.92f, 0.70f, t) * isDorsal;
+      // Subtle dorsal ulnar styloid bump at outer wrist edge
+      float styloid = gauss(t - 0.10f, 0.08f) * isDorsal * isPinkySide;
+      px -= inward * (0.0020f * sc * styloid);
+
+      // Sculpted Dorsal MCP Knuckle Domes + Graceful Metacarpal Tendons!
+      float knuckleBand = gauss(t - 0.87f, 0.105f) * isDorsal;
+      float tendonBand  = smoothstep(0.16f, 0.50f, t) * smoothstep(0.92f, 0.68f, t) * isDorsal;
       float knBump = 0.0f, tendBump = 0.0f;
       for (int k = 0; k < 4; ++k) {
         float dz = pz - mcpZ[k] * sc;
-        knBump   += gauss(dz, 0.0072f * sc);
-        tendBump += gauss(dz, 0.0044f * sc);
+        knBump   += gauss(dz, 0.0076f * sc);
+        tendBump += gauss(dz, 0.0042f * sc);
       }
-      px -= inward * (0.0034f * sc * knuckleBand * knBump + (fem ? 0.0010f : 0.0016f) * sc * tendonBand * tendBump);
+      px -= inward * (0.0044f * sc * knuckleBand * knBump + (fem ? 0.0013f : 0.0020f) * sc * tendonBand * tendBump);
 
       // Transverse Palmar Arch + Curved Natural Knuckle Line!
-      px += inward * (0.0044f * sc * ca * ca * smoothstep(0.35f, 1.0f, t));
-      float knuckleArch = (0.003f - 0.0082f * std::pow(ca - 0.18f, 2.0f)) * sc * smoothstep(0.38f, 1.0f, t);
+      px += inward * (0.0046f * sc * ca * ca * smoothstep(0.35f, 1.0f, t));
+      float knuckleArch = (0.0032f - 0.0084f * std::pow(ca - 0.18f, 2.0f)) * sc * smoothstep(0.38f, 1.0f, t);
 
       prings[iy][ix] = {px, y + knuckleArch, pz};
       puvs[iy][ix] = {0.03f, 0.03f};
@@ -1678,7 +1689,7 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
   palmMesh.taubinSmooth(1, 0.24f, -0.25f);
   hand.append(palmMesh);
 
-  // Helper: High-Res Sculpted 3-Phalanx Finger (Flared Seamless Root + PIP/DIP Joints + Nail Bed + Rounded Tip!)
+  // Helper: High-Res Sculpted 3-Phalanx Finger (Smooth Spherical MCP Root + PIP/DIP Knuckles + Raised Nail Plate!)
   auto addSculptedPhalanx = [&](
       const std::vector<Vec3>& spine,
       const Vec3& palmDirInit,
@@ -1687,7 +1698,7 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
       float dipU,
       bool isThumb) {
     const int nS = static_cast<int>(spine.size());
-    const int nRad = 16;
+    const int nRad = 20;
     std::vector<std::vector<Vec3>> frings(nS);
     std::vector<std::vector<Vec2>> fuvs(nS);
 
@@ -1702,26 +1713,31 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
       palmDir = normalize(palmDir);
       Vec3 lat = normalize(cross(T, palmDir));
 
-      // Gentle root flare melts seamlessly into palm/thenar web with ZERO detached peg!
-      float rootFlare = (isThumb ? 0.36f : 0.14f) * smoothstep(0.24f, 0.0f, u);
-      float baseTaper = lerpf(isThumb ? 1.10f : 1.02f, isThumb ? 0.78f : 0.72f, std::pow(u, 0.90f)) + rootFlare;
-      float pipJoint = gauss(u - pipU, 0.065f);
-      float dipJoint = (dipU > 0.0f) ? gauss(u - dipU, 0.056f) : 0.0f;
+      // Rounded spherical MCP root cap (tapers smoothly inside palm dome -> ZERO poking lip on 90° bend!)
+      float rootDome = 1.0f;
+      if (u < 0.09f) {
+        float ur = (0.09f - u) / 0.09f;
+        rootDome = std::max(0.45f, std::sqrt(std::max(0.0f, 1.0f - ur * ur * 0.72f)));
+      }
+      float rootFlare = (isThumb ? 0.28f : 0.08f) * smoothstep(0.28f, 0.06f, u) * smoothstep(0.0f, 0.08f, u);
+      float baseTaper = lerpf(isThumb ? 1.06f : 1.00f, isThumb ? 0.76f : 0.68f, std::pow(u, 0.88f)) + rootFlare;
+      float pipJoint = gauss(u - pipU, 0.058f);
+      float dipJoint = (dipU > 0.0f) ? gauss(u - dipU, 0.050f) : 0.0f;
 
-      // Soft hemispherical rounded fingertip dome (eliminates any pointy spear-tip!)
+      // Soft hemispherical rounded fingertip dome
       float tipDome = 1.0f;
-      if (u > 0.85f) {
-        float ut = (u - 0.85f) / 0.15f;
-        tipDome = std::max(0.16f, std::sqrt(std::max(0.0f, 1.0f - ut * ut * 0.97f)));
+      if (u > 0.86f) {
+        float ut = (u - 0.86f) / 0.14f;
+        tipDome = std::max(0.14f, std::sqrt(std::max(0.0f, 1.0f - ut * ut * 0.98f)));
       }
 
-      float rLat = rBase * baseTaper * (1.0f + 0.075f * pipJoint + 0.052f * dipJoint) * tipDome;
-      float rDor = rBase * baseTaper * 0.90f * (1.0f + 0.055f * pipJoint + 0.040f * dipJoint) * tipDome;
+      float rLat = rBase * baseTaper * rootDome * (1.0f + 0.085f * pipJoint + 0.058f * dipJoint) * tipDome;
+      float rDor = rBase * baseTaper * rootDome * 0.88f * (1.0f + 0.060f * pipJoint + 0.044f * dipJoint) * tipDome;
 
-      float padMid1 = gauss(u - pipU * 0.52f, 0.12f);
-      float padMid2 = (dipU > 0.0f) ? gauss(u - (pipU + dipU) * 0.50f, 0.10f) : 0.0f;
-      float tipPad  = gauss(u - 0.85f, 0.085f);
-      float crease  = pipJoint + 0.80f * dipJoint;
+      float padMid1 = gauss(u - pipU * 0.50f, 0.11f);
+      float padMid2 = (dipU > 0.0f) ? gauss(u - (pipU + dipU) * 0.50f, 0.095f) : 0.0f;
+      float tipPad  = gauss(u - 0.85f, 0.082f);
+      float crease  = pipJoint + 0.82f * dipJoint;
 
       frings[i].resize(nRad + 1);
       fuvs[i].resize(nRad + 1);
@@ -1735,13 +1751,18 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
 
         if (sa > 0.0f) {
           float pMask = std::pow(sa, 1.3f);
-          pOff += rBase * pMask * (0.09f * padMid1 + 0.08f * padMid2 + 0.13f * tipPad - 0.075f * crease);
+          pOff += rBase * pMask * (0.10f * padMid1 + 0.09f * padMid2 + 0.14f * tipPad - 0.095f * crease);
         } else {
           float dMask = std::pow(-sa, 1.3f);
-          pOff -= rBase * dMask * (0.08f * pipJoint + 0.055f * dipJoint);
-          if (u > 0.78f && u < 0.95f && (-sa) > 0.35f) {
-            float nailZone = smoothstep(0.78f, 0.84f, u) * smoothstep(0.96f, 0.89f, u);
-            pOff *= lerpf(1.0f, 0.86f, nailZone * (-sa));
+          // Distinct anatomical dorsal PIP/DIP knuckle ridges
+          pOff -= rBase * dMask * (0.11f * pipJoint + 0.072f * dipJoint);
+          // Sculpted fingernail bed + subtle cuticle groove + gently raised smooth oval nail plate!
+          if (u > 0.77f && u < 0.965f && (-sa) > 0.25f) {
+            float nailSide = smoothstep(0.32f, 0.62f, -sa) * (1.0f - smoothstep(0.72f, 0.92f, std::abs(ca)));
+            float cuticleGroove = gauss(u - 0.805f, 0.016f) * nailSide;
+            float nailPlate = smoothstep(0.805f, 0.845f, u) * smoothstep(0.965f, 0.925f, u) * nailSide;
+            // Flatten nail bed slightly, indent cuticle fold, then raise smooth fingernail plate
+            pOff = pOff * lerpf(1.0f, 0.88f, nailPlate) - rBase * (0.042f * nailPlate - 0.032f * cuticleGroove);
           }
         }
 
@@ -1755,7 +1776,7 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
     hand.append(fm);
   };
 
-  // ---- B. FOUR ARTICULATED 3-PHALANX ANIME FINGERS (Seated Deeply & Seamlessly Inside Palm!) ----
+  // ---- B. FOUR ARTICULATED 3-PHALANX ANIME FINGERS (Seated Inside Sculpted Knuckle Domes!) ----
   struct FingerSpec {
     float zBase;
     float yOff;
@@ -1767,27 +1788,29 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
   };
 
   const FingerSpec fingersRelaxed[4] = {
-    { +0.0285f, +0.0020f, 0.0044f, 0.084f, 0.0080f, +0.050f, 0.22f, 0.28f, 0.16f }, // Index
-    { +0.0098f, -0.0020f, 0.0032f, 0.092f, 0.0083f, +0.006f, 0.34f, 0.40f, 0.22f }, // Middle
-    { -0.0092f,  0.0005f, 0.0036f, 0.085f, 0.0078f, -0.015f, 0.44f, 0.50f, 0.26f }, // Ring
-    { -0.0280f, +0.0068f, 0.0052f, 0.068f, 0.0067f, -0.072f, 0.36f, 0.40f, 0.22f }  // Pinky
+    { +0.0285f, +0.0020f, 0.0044f, 0.084f, 0.0079f, +0.048f, 0.20f, 0.26f, 0.15f }, // Index
+    { +0.0098f, -0.0020f, 0.0032f, 0.092f, 0.0082f, +0.006f, 0.32f, 0.38f, 0.20f }, // Middle
+    { -0.0092f,  0.0005f, 0.0036f, 0.085f, 0.0077f, -0.015f, 0.42f, 0.48f, 0.24f }, // Ring
+    { -0.0280f, +0.0068f, 0.0052f, 0.068f, 0.0066f, -0.070f, 0.34f, 0.38f, 0.20f }  // Pinky
   };
   const FingerSpec fingersGrip[4] = {
-    { +0.0285f, +0.0020f, 0.0044f, 0.084f, 0.0082f, +0.018f, 1.06f, 1.18f, 0.72f },
-    { +0.0098f, -0.0020f, 0.0032f, 0.092f, 0.0086f,  0.000f, 1.14f, 1.24f, 0.78f },
-    { -0.0092f,  0.0005f, 0.0036f, 0.085f, 0.0080f, -0.014f, 1.18f, 1.26f, 0.80f },
-    { -0.0280f, +0.0068f, 0.0052f, 0.068f, 0.0070f, -0.032f, 1.22f, 1.28f, 0.82f }
+    { +0.0285f, +0.0020f, 0.0044f, 0.084f, 0.0081f, +0.018f, 1.06f, 1.18f, 0.72f },
+    { +0.0098f, -0.0020f, 0.0032f, 0.092f, 0.0085f,  0.000f, 1.14f, 1.24f, 0.78f },
+    { -0.0092f,  0.0005f, 0.0036f, 0.085f, 0.0079f, -0.014f, 1.18f, 1.26f, 0.80f },
+    { -0.0280f, +0.0068f, 0.0052f, 0.068f, 0.0069f, -0.032f, 1.22f, 1.28f, 0.82f }
   };
   const FingerSpec* fset = (pose == 1) ? fingersGrip : fingersRelaxed;
 
+  Vec3 fingerRoots[4];
   for (int fi = 0; fi < 4; ++fi) {
     const FingerSpec& f = fset[fi];
     const float L1 = f.totalLen * sc * 0.46f;
     const float L2 = f.totalLen * sc * 0.31f;
     const float L3 = f.totalLen * sc * 0.23f;
 
-    // Root starts 14mm INSIDE the tapered knuckle arch so finger & palm melt seamlessly together!
-    Vec3 p0{inward * f.xOff * sc, -palmLen + 0.014f * sc + f.yOff * sc, f.zBase * sc};
+    // Root starts 16mm INSIDE the fuller knuckle arch so ball-and-socket flexion stays 100% seamless!
+    Vec3 p0{inward * f.xOff * sc, -palmLen + 0.016f * sc + f.yOff * sc, f.zBase * sc};
+    fingerRoots[fi] = p0;
     auto dirOf = [&](float pitchInward) -> Vec3 {
       return normalize({inward * std::sin(pitchInward), -std::cos(pitchInward), f.splayZ});
     };
@@ -1796,7 +1819,7 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
     Vec3 j3 = j2 + dirOf(f.c1 + f.c2 + f.c3) * L3;
 
     std::vector<Vec3> spine;
-    const int sub = 19;
+    const int sub = 24;
     for (int k = 0; k <= sub; ++k) {
       float u = float(k) / float(sub);
       Vec3 pt = (u < 0.46f) ? lerp3(p0, j1, u / 0.46f)
@@ -1810,14 +1833,47 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
     addSculptedPhalanx(spine, {inward, 0.0f, 0.0f}, f.baseRadius * sc, 0.46f, 0.77f, false);
   }
 
-  // ---- C. SEAMLESS ROTATED OPPOSABLE THUMB (Anchored Deep Inside Sculpted Thenar Pad!) ----
+  // ---- B2. ANATOMICAL INTERDIGITAL WEB SADDLES (Smooth Skin Bridges Between Finger Roots) ----
+  for (int wi = 0; wi < 3; ++wi) {
+    Vec3 rA = fingerRoots[wi];
+    Vec3 rB = fingerRoots[wi + 1];
+    Vec3 mid = (rA + rB) * 0.5f;
+    const float halfGapZ = std::abs(rA.z - rB.z) * 0.56f;
+    const int nW = 8, nWR = 14;
+    std::vector<std::vector<Vec3>> wrings(nW + 1);
+    std::vector<std::vector<Vec2>> wuvs(nW + 1);
+    for (int iw = 0; iw <= nW; ++iw) {
+      float tw = float(iw) / float(nW); // 0 = inside palm, 1 = sloped palmar web edge
+      float wy = mid.y - lerpf(0.002f, 0.017f, tw) * sc;
+      // Natural palmar slant: dorsal web sits higher, palmar edge extends slightly lower
+      float slantX = inward * lerpf(0.0f, 0.0032f, tw) * sc;
+      float rxW = lerpf(0.0072f, 0.0026f, smoothstep(0.0f, 1.0f, tw)) * sc;
+      float rzW = halfGapZ * lerpf(1.05f, 0.72f, tw);
+      wrings[iw].resize(nWR + 1);
+      wuvs[iw].resize(nWR + 1);
+      for (int jr = 0; jr <= nWR; ++jr) {
+        float a = (float(jr) / float(nWR)) * TAU;
+        float px = mid.x + slantX + std::sin(a) * rxW;
+        float pz = mid.z + std::cos(a) * rzW;
+        // Concave distal saddle arch between adjacent finger shafts
+        float archY = 0.0032f * sc * tw * (1.0f - std::cos(a) * std::cos(a));
+        wrings[iw][jr] = {px, wy + archY, pz};
+        wuvs[iw][jr] = {0.03f, 0.03f};
+      }
+    }
+    Mesh web;
+    addLoftRings(web, wrings, wuvs, true, true);
+    web.ensureOutwardWinding();
+    hand.append(web);
+  }
+
+  // ---- C. SEAMLESS ROTATED OPPOSABLE THUMB + PURLICUE WEB (Anchored Deep Inside Thenar Pad!) ----
   {
     const float tL1 = 0.038f * sc;
     const float tL2 = 0.029f * sc;
     const float tL3 = 0.024f * sc;
-    const float tr0 = 0.0098f * sc;
+    const float tr0 = 0.0096f * sc;
 
-    // Anchored deep inside Thenar Eminence (ZERO detached web tube!)
     Vec3 tp0{inward * 0.006f * sc, -0.022f * sc, +0.020f * sc};
     Vec3 td1, td2, td3;
     Vec3 thumbPalmDir;
@@ -1837,7 +1893,7 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
     Vec3 tj3 = tj2 + td3 * tL3;
 
     std::vector<Vec3> spine;
-    const int sub = 17;
+    const int sub = 22;
     for (int k = 0; k <= sub; ++k) {
       float u = float(k) / float(sub);
       Vec3 pt = (u < 0.42f) ? lerp3(tp0, tj1, u / 0.42f)
@@ -1849,6 +1905,32 @@ Mesh buildHand(const BodyParams& bp, int side, int pose) {
       spine[k] = spine[k] * 0.62f + (spine[k - 1] + spine[k + 1]) * 0.19f;
     }
     addSculptedPhalanx(spine, thumbPalmDir, tr0, 0.42f, 0.74f, true);
+
+    // Sculpted Thumb-Index Purlicue Web (fuses thenar/thumb MCP smoothly into radial palm edge)
+    Vec3 webBase = lerp3(tp0, tj1, 0.35f);
+    Vec3 webEdge = lerp3(tj1, fingerRoots[0], 0.48f) + Vec3{inward * 0.002f * sc, 0.008f * sc, 0.0f};
+    const int nPW = 9, nPR = 14;
+    std::vector<std::vector<Vec3>> pwrings(nPW + 1);
+    std::vector<std::vector<Vec2>> pwuvs(nPW + 1);
+    for (int ip = 0; ip <= nPW; ++ip) {
+      float tw = float(ip) / float(nPW);
+      Vec3 c = lerp3(webBase, webEdge, tw);
+      // Slight concave curve along purlicue fold
+      c.y += 0.0045f * sc * std::sin(tw * PI);
+      float rxP = lerpf(0.0095f, 0.0038f, smoothstep(0.0f, 1.0f, tw)) * sc;
+      float rzP = lerpf(0.0110f, 0.0052f, smoothstep(0.0f, 1.0f, tw)) * sc;
+      pwrings[ip].resize(nPR + 1);
+      pwuvs[ip].resize(nPR + 1);
+      for (int jr = 0; jr <= nPR; ++jr) {
+        float a = (float(jr) / float(nPR)) * TAU;
+        pwrings[ip][jr] = {c.x + std::sin(a) * rxP, c.y + std::cos(a) * (rzP * 0.55f), c.z + std::cos(a) * rzP};
+        pwuvs[ip][jr] = {0.03f, 0.03f};
+      }
+    }
+    Mesh purlicue;
+    addLoftRings(purlicue, pwrings, pwuvs, true, true);
+    purlicue.ensureOutwardWinding();
+    hand.append(purlicue);
   }
 
   hand.computeSmoothNormals(true);

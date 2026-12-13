@@ -1,7 +1,7 @@
 {
   "name": "banana2mesh",
   "displayName": "Banana2Mesh",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Hybrid Procedural CAD, Parametric Character & Gemini Nano Banana 3D Asset Studio (.glb & .obj) — zero-GPU C++20 CSG/Character/Surface Nets core + Python SDK + 3D Studio sidecar.",
   "suggestedPrompts": [
     "Open Banana2Mesh Studio in the side panel",

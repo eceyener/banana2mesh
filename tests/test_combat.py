@@ -111,9 +111,9 @@ class TestWeaponAnalysisAndHandFit(unittest.TestCase):
         thin = b2m.combat.compute_fitted_hand_pose(grip_radius_m=0.011, side="r", style="power")
         thick = b2m.combat.compute_fitted_hand_pose(grip_radius_m=0.025, side="r", style="power")
 
-        # 5 fingers x 2 joints = 10 joints per hand
-        self.assertEqual(len(thin), 10)
-        self.assertEqual(len(thick), 10)
+        # 5 fingers x 3 phalanges (prox/mid/dist) = 15 joints per hand
+        self.assertEqual(len(thin), 15)
+        self.assertEqual(len(thick), 15)
         for jn in thin:
             self.assertTrue(jn.endswith("_r"))
 
@@ -125,7 +125,7 @@ class TestWeaponAnalysisAndHandFit(unittest.TestCase):
         # Verify left-hand mirror and all grip styles produce finite 3-tuples
         for style in ("power", "precision", "reverse", "relaxed"):
             hp_l = b2m.combat.compute_fitted_hand_pose(grip_radius_m=0.016, side="l", style=style)
-            self.assertEqual(len(hp_l), 10)
+            self.assertEqual(len(hp_l), 15)
             for jn, ang in hp_l.items():
                 self.assertTrue(jn.endswith("_l"))
                 self.assertTrue(np.all(np.isfinite(ang)))
@@ -219,8 +219,8 @@ class TestCombatMovesSlashTrailAndSequence(unittest.TestCase):
                 scene.skeleton, move=move_name, weapon_type="katana", fps=12
             )
             self.assertEqual(clip.name, move_name)
-            # 1 pelvis translation + 40 joint rotation tracks = 41
-            self.assertEqual(len(clip.tracks), 41)
+            # 1 pelvis translation + 50 joint rotation tracks = 51
+            self.assertEqual(len(clip.tracks), 51)
             for tr in clip.tracks:
                 self.assertTrue(np.all(np.isfinite(tr.times)))
                 self.assertTrue(np.all(np.isfinite(tr.values)))
@@ -232,7 +232,7 @@ class TestCombatMovesSlashTrailAndSequence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out_glb = Path(td) / "valkyrie_combat_7moves.glb"
             info = save_mesh(scene, out_glb)
-            self.assertEqual(info["joints"], 40)
+            self.assertEqual(info["joints"], 50)
             self.assertEqual(info["animations"], 7)
 
             reloaded = load_mesh(out_glb)
@@ -333,7 +333,7 @@ class TestCombatSdkAndCliJson(unittest.TestCase):
             self.assertEqual(r_eq.returncode, 0, r_eq.stderr + r_eq.stdout)
             d_eq = json.loads(r_eq.stdout)
             self.assertTrue(d_eq["ok"])
-            self.assertEqual(d_eq["output"]["joints"], 40)
+            self.assertEqual(d_eq["output"]["joints"], 50)
             self.assertEqual(d_eq["animations"], ["combat_idle_stance", "katana_slash_combo"])
             self.assertTrue(out_glb.is_file())
 

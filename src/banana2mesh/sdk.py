@@ -1216,6 +1216,79 @@ class Scene:
         self.last_report = {"ok": True, "op": "combat:add_animation", "move": clip.name, "tracks": len(clip.tracks)}
         return self
 
+    def resolve_penetration(
+        self,
+        *,
+        pose: Optional[Union[str, Dict[str, Tuple[float, float, float]]]] = None,
+        root_offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+        clearance: float = 0.004,
+        relax_iters: int = 6,
+    ) -> "Scene":
+        """Run C++20 posed garment/armor anti-penetration against all posed body & hand capsules in-place."""
+        from banana2mesh import physics as phys_mod, rig as rig_mod
+
+        if self._model.skeleton is None:
+            rig_mod.auto_rig_scene(self._model)
+        assert self._model.skeleton is not None
+        world_mats, _ = rig_mod.compute_world_bone_matrices(
+            self._model.skeleton, pose=pose, root_offset=root_offset
+        )
+        disp = phys_mod.resolve_scene_penetration(
+            self._model,
+            self._model.skeleton,
+            world_mats,
+            clearance=clearance,
+            relax_iters=relax_iters,
+        )
+        self.last_report = {"ok": True, "op": "physics:resolve_penetration", "displaced": disp}
+        return self
+
+    def animate_from_keyframes(
+        self,
+        motion_prompt: str,
+        out_dir: Path | str,
+        *,
+        rig_profile: Optional[Dict[str, Any]] = None,
+        num_keyframes: int = 6,
+        dual_view: bool = False,
+        duration: float = 2.4,
+        fps: int = 24,
+        loop: bool = True,
+        preset: str = "standard",
+        provider: str = DEFAULT_PROVIDER,
+        weapon_type: Optional[str] = None,
+        two_hand_ik: Optional[bool] = None,
+        landmarks_json: Optional[Path | str] = None,
+        sheet_png: Optional[Path | str] = None,
+        clip_name: str = "ai_keyframe_motion",
+        dry_run: bool = False,
+    ) -> "Scene":
+        """Generate a 50-bone glTF 2.0 animation from Nano Banana 3 Master Keyframes (or offline landmark JSON)."""
+        from banana2mesh import motion as motion_mod
+
+        anim_scene, info = motion_mod.generate_ai_animation(
+            self._model,
+            motion_prompt,
+            out_dir,
+            rig_profile=rig_profile,
+            num_keyframes=num_keyframes,
+            dual_view=dual_view,
+            duration=duration,
+            fps=fps,
+            loop=loop,
+            preset=preset,
+            provider_name=provider,
+            weapon_type=weapon_type,
+            two_hand_ik=two_hand_ik,
+            landmarks_json=landmarks_json,
+            sheet_png=sheet_png,
+            clip_name=clip_name,
+            dry_run=dry_run,
+        )
+        out = Scene(anim_scene)
+        out.last_report = info
+        return out
+
     def save(self, out_path: Path | str) -> Dict[str, Any]:
         """Save the full multi-part scene to ``.glb`` or ``.obj``."""
         report = save_mesh(self._model, out_path)

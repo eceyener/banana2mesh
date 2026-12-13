@@ -85,15 +85,15 @@ class TestGltfSkinningAndAnimations(unittest.TestCase):
             glb_path = Path(td) / "valkyrie_rigged.glb"
             save_info = save_mesh(scene, glb_path)
             self.assertTrue(glb_path.is_file())
-            self.assertEqual(save_info["joints"], 40)
+            self.assertEqual(save_info["joints"], 50)
             self.assertEqual(save_info["animations"], 2)
 
             # 1. Reload via load_mesh and validate skeleton, weights, and animations
             reloaded = load_mesh(glb_path)
             self.assertIsNotNone(reloaded.skeleton)
             assert reloaded.skeleton is not None
-            self.assertEqual(len(reloaded.skeleton.joints), 40)
-            self.assertEqual(reloaded.skeleton.inverse_bind_matrices.shape, (40, 4, 4))
+            self.assertEqual(len(reloaded.skeleton.joints), 50)
+            self.assertEqual(reloaded.skeleton.inverse_bind_matrices.shape, (50, 4, 4))
             self.assertEqual([j.name for j in reloaded.skeleton.joints], list(b2m.rig.BONE_NAMES))
 
             for part in reloaded.parts:
@@ -106,7 +106,7 @@ class TestGltfSkinningAndAnimations(unittest.TestCase):
                 self.assertEqual(part.JOINTS.dtype, np.uint16)
                 self.assertEqual(part.WEIGHTS.shape, (nv, 4))
                 self.assertEqual(part.WEIGHTS.dtype, np.float32)
-                self.assertTrue(np.all(part.JOINTS < 40))
+                self.assertTrue(np.all(part.JOINTS < 50))
                 w_sums = np.sum(part.WEIGHTS, axis=1)
                 self.assertTrue(
                     np.allclose(w_sums, 1.0, atol=1e-4),
@@ -388,7 +388,7 @@ class TestRigPhysicsCliAndSdk(unittest.TestCase):
         self.assertTrue(poses_data["ok"])
         self.assertEqual(len(poses_data["poses"]), 6)
         self.assertEqual(len(poses_data["hand_poses"]), 8)
-        self.assertEqual(len(poses_data["bones"]), 40)
+        self.assertEqual(len(poses_data["bones"]), 50)
         self.assertIn("sword_ready", poses_data["poses"])
         self.assertIn("sword_flourish", poses_data["animations"])
         self.assertIn("hand_gesture", poses_data["animations"])
@@ -422,7 +422,7 @@ class TestRigPhysicsCliAndSdk(unittest.TestCase):
             self.assertEqual(r_auto.returncode, 0, r_auto.stderr + r_auto.stdout)
             auto_data = json.loads(r_auto.stdout)
             self.assertTrue(auto_data["ok"])
-            self.assertEqual(auto_data["joints"], 40)
+            self.assertEqual(auto_data["joints"], 50)
             self.assertEqual(auto_data["animations"], ["idle_breathe"])
             self.assertTrue(rigged_glb.is_file())
 
@@ -497,7 +497,7 @@ class TestRigPhysicsCliAndSdk(unittest.TestCase):
         self.assertEqual(len(b2m.rig.HAND_POSE_PRESETS), 8)
         for hp in b2m.rig.HAND_POSE_PRESETS:
             d = b2m.rig.build_hand_pose(hp, "both")
-            self.assertEqual(len(d), 20)
+            self.assertEqual(len(d), 30)
         clip_sf = b2m.rig.build_animation_clip(scene_model.skeleton, "sword_flourish", duration=2.0, fps=12)
         clip_hg = b2m.rig.build_animation_clip(scene_model.skeleton, "hand_gesture", duration=2.0, fps=12)
         self.assertGreater(len(clip_sf.tracks), 25)

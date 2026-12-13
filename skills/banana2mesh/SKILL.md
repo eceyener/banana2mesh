@@ -1,9 +1,9 @@
 ---
 name: banana2mesh
-description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 40-bone articulated 5-finger glTF 2.0 auto-rigging, C++20 XPBD cloth/hair physics, weapon auto-grip / 2-hand Arm IK martial-arts combat animations, or pixel-locked hybrid Nano Banana 3 guides with zero GPU using the banana2mesh v1.2 CLI and Python SDK.
+description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 50-bone 3-phalanx sculpted hands & glTF 2.0 auto-rigging, C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip / 2-hand Arm IK martial-arts combat animations, Nano Banana 3 Master Keyframe-to-3D animations, or pixel-locked hybrid guides with zero GPU using the banana2mesh v1.3 CLI and Python SDK.
 ---
 
-# Banana2Mesh v1.2 Agent Skill
+# Banana2Mesh v1.3 Agent Skill
 
 Use `banana2mesh` to create, assemble, paint, inspect, sculpt, retopologize, and export watertight, UV-textured, tangent-space normal-mapped 3D assets on any CPU-only machine. All CLI commands support `--json` for deterministic machine parsing.
 
@@ -206,7 +206,25 @@ banana2mesh combat equip valkyrie.glb katana_4k.glb \
   --weapon-type katana --pose combat_idle_stance --two-hand-ik -o valkyrie_chudan.glb --json
 ```
 
-## 11. Offline Surface Nets Reconstruction ($0)
+## 11. Nano Banana 3 Master Keyframe → 3D Skeletal Animation (`banana2mesh motion`)
+
+Generate arbitrary 50-bone glTF 2.0 animations from Nano Banana 3 Master Keyframe Action Sheets (`~$0.05`/motion, zero GPU) or fit offline landmark JSON (`$0`) via closed-form 2-bone limb IK, foreshortening depth recovery, and Shoemake Squad cubic quaternion splines:
+
+```bash
+# Preview prompt & cost ($0 dry-run)
+banana2mesh motion keyframe-anim valkyrie.glb "spinning valkyrie high roundhouse kick" \
+  --out-dir ./output/kick --frames 6 --preset standard --dry-run --json
+
+# Live Master Keyframe -> 50-Bone 3D glTF 2.0 Animation (~$0.05)
+banana2mesh motion keyframe-anim valkyrie.glb "spinning valkyrie high roundhouse kick" \
+  --out-dir ./output/kick --frames 6 --preset standard -o ./output/kick/valkyrie_kick.glb --json
+
+# Offline $0 fit from landmarks JSON
+banana2mesh motion fit valkyrie.glb --landmarks ./output/kick/extracted_landmarks.json \
+  --duration 2.6 --fps 24 -o ./output/kick/valkyrie_kick.glb --json
+```
+
+## 12. Offline Surface Nets Reconstruction ($0)
 
 ```bash
 banana2mesh reconstruct \

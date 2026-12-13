@@ -39,7 +39,7 @@ class TestNativeCoreDiscovery(unittest.TestCase):
         self.assertIsNotNone(core_path)
         assert core_path is not None
         self.assertTrue(core_path.is_file())
-        self.assertEqual(b2m.__version__, "1.2.0")
+        self.assertEqual(b2m.__version__, "1.3.0")
 
 
 class TestCadKernel(unittest.TestCase):
@@ -395,7 +395,7 @@ class TestCliSmokeJson(unittest.TestCase):
     def test_cli_version_and_char_presets(self) -> None:
         r_ver = _run_cli("--version")
         self.assertEqual(r_ver.returncode, 0, r_ver.stderr)
-        self.assertIn("1.2.0", r_ver.stdout)
+        self.assertIn("1.3.0", r_ver.stdout)
 
         r_pre = _run_cli("char", "presets", "--json")
         self.assertEqual(r_pre.returncode, 0, r_pre.stderr + r_pre.stdout)

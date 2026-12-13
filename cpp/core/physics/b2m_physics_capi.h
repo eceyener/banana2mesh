@@ -116,6 +116,20 @@ B2M_API int32_t b2m_xpbd_step(B2mXpbdHandle h, float dt, int32_t n_frames);
 /* Scatters canonical particle positions back to all n_verts output vertices. Returns 0 on success. */
 B2M_API int32_t b2m_xpbd_get_positions(B2mXpbdHandle h, float* out_pos, int32_t n_verts);
 
+/* Pushes penetrating posed garment/armor vertices cleanly outside tapered body/limb/weapon capsules
+ * with UV-seam canonical welding and local tangential Laplacian relaxation (zero UV tearing).
+ * pin_weights may be NULL (treated as 0.0). Returns count of displaced particles (>= 0) or negative on error. */
+B2M_API int32_t b2m_phys_resolve_penetration(
+    const float* in_pos, int32_t n_verts,
+    const uint32_t* tris, int32_t n_tris,
+    const B2mCapsule* capsules, int32_t n_capsules,
+    const float* pin_weights,
+    float clearance,
+    int32_t relax_iters,
+    float stiffness,
+    float* out_pos
+);
+
 #ifdef __cplusplus
 }
 #endif

@@ -116,6 +116,21 @@ def _get_xpbd_lib(lib_path: Optional[Union[Path, str]] = None) -> ctypes.CDLL:
     lib.b2m_xpbd_get_positions.argtypes = [vp, f_ptr, ctypes.c_int32]
     lib.b2m_xpbd_get_positions.restype = ctypes.c_int32
 
+    lib.b2m_phys_resolve_penetration.argtypes = [
+        f_ptr,          # in_pos
+        ctypes.c_int32, # n_verts
+        u32_ptr,        # tris
+        ctypes.c_int32, # n_tris
+        cap_ptr,        # capsules
+        ctypes.c_int32, # n_capsules
+        f_ptr,          # pin_weights (nullable)
+        ctypes.c_float, # clearance
+        ctypes.c_int32, # relax_iters
+        ctypes.c_float, # stiffness
+        f_ptr,          # out_pos
+    ]
+    lib.b2m_phys_resolve_penetration.restype = ctypes.c_int32
+
     _CONFIGURED_XPBD_LIBS.add(lib_id)
     return lib
 
@@ -425,8 +440,14 @@ def build_body_capsules(
     skeleton: SkeletonData,
     bone_world_mats: np.ndarray,
     extra_margin: float = 0.012,
+    *,
+    tight: bool = False,
 ) -> List[CCapsule]:
-    """Convert posed skeleton segments into world-space tapered `CCapsule` colliders."""
+    """Convert posed skeleton segments into world-space tapered `CCapsule` colliders.
+
+    When `tight=True`, uses snug anatomical limb/torso radii calibrated for posed garment
+    anti-penetration so fitted bodices, corsets, and bracers never inflate artificially.
+    """
     lm = _skeleton_landmarks(skeleton)
     s = float(lm["scale"])
     m = float(extra_margin)
@@ -444,25 +465,50 @@ def build_body_capsules(
         return (S @ h4)[:3], (S @ t4)[:3]
 
     # (bone_name, r0_base, r1_base, frac_start, frac_end)
-    capsule_specs: List[Tuple[str, float, float, float, float]] = [
-        ("pelvis",      0.146, 0.118, 0.00, 1.00),
-        ("spine",       0.116, 0.132, 0.00, 1.00),
-        ("chest",       0.126, 0.068, 0.00, 0.95),
-        ("neck",        0.054, 0.052, 0.00, 1.00),
-        ("head",        0.106, 0.100, 0.30, 0.72),
-        ("shoulder_l",  0.058, 0.052, 0.00, 1.00),
-        ("shoulder_r",  0.058, 0.052, 0.00, 1.00),
-        ("upper_arm_l", 0.048, 0.040, 0.00, 1.00),
-        ("upper_arm_r", 0.048, 0.040, 0.00, 1.00),
-        ("forearm_l",   0.039, 0.030, 0.00, 1.00),
-        ("forearm_r",   0.039, 0.030, 0.00, 1.00),
-        ("thigh_l",     0.084, 0.056, 0.00, 1.00),
-        ("thigh_r",     0.084, 0.056, 0.00, 1.00),
-        ("shin_l",      0.054, 0.038, 0.00, 1.00),
-        ("shin_r",      0.054, 0.038, 0.00, 1.00),
-        ("foot_l",      0.042, 0.036, 0.00, 1.00),
-        ("foot_r",      0.042, 0.036, 0.00, 1.00),
-    ]
+    if tight:
+        capsule_specs: List[Tuple[str, float, float, float, float]] = [
+            ("pelvis",      0.098, 0.088, 0.00, 1.00),
+            ("spine",       0.086, 0.092, 0.00, 1.00),
+            ("chest",       0.094, 0.056, 0.00, 0.92),
+            ("neck",        0.044, 0.042, 0.00, 1.00),
+            ("head",        0.092, 0.088, 0.30, 0.72),
+            ("shoulder_l",  0.042, 0.038, 0.00, 1.00),
+            ("shoulder_r",  0.042, 0.038, 0.00, 1.00),
+            ("upper_arm_l", 0.036, 0.031, 0.05, 0.95),
+            ("upper_arm_r", 0.036, 0.031, 0.05, 0.95),
+            ("forearm_l",   0.030, 0.023, 0.05, 0.95),
+            ("forearm_r",   0.030, 0.023, 0.05, 0.95),
+            ("hand_l",      0.022, 0.018, 0.05, 0.90),
+            ("hand_r",      0.022, 0.018, 0.05, 0.90),
+            ("thigh_l",     0.068, 0.048, 0.04, 0.98),
+            ("thigh_r",     0.068, 0.048, 0.04, 0.98),
+            ("shin_l",      0.046, 0.032, 0.04, 0.96),
+            ("shin_r",      0.046, 0.032, 0.04, 0.96),
+            ("foot_l",      0.034, 0.028, 0.00, 1.00),
+            ("foot_r",      0.034, 0.028, 0.00, 1.00),
+        ]
+    else:
+        capsule_specs = [
+            ("pelvis",      0.146, 0.118, 0.00, 1.00),
+            ("spine",       0.116, 0.132, 0.00, 1.00),
+            ("chest",       0.126, 0.068, 0.00, 0.95),
+            ("neck",        0.054, 0.052, 0.00, 1.00),
+            ("head",        0.106, 0.100, 0.30, 0.72),
+            ("shoulder_l",  0.058, 0.052, 0.00, 1.00),
+            ("shoulder_r",  0.058, 0.052, 0.00, 1.00),
+            ("upper_arm_l", 0.048, 0.040, 0.00, 1.00),
+            ("upper_arm_r", 0.048, 0.040, 0.00, 1.00),
+            ("forearm_l",   0.039, 0.030, 0.00, 1.00),
+            ("forearm_r",   0.039, 0.030, 0.00, 1.00),
+            ("hand_l",      0.032, 0.028, 0.00, 1.00),
+            ("hand_r",      0.032, 0.028, 0.00, 1.00),
+            ("thigh_l",     0.084, 0.056, 0.00, 1.00),
+            ("thigh_r",     0.084, 0.056, 0.00, 1.00),
+            ("shin_l",      0.054, 0.038, 0.00, 1.00),
+            ("shin_r",      0.054, 0.038, 0.00, 1.00),
+            ("foot_l",      0.042, 0.036, 0.00, 1.00),
+            ("foot_r",      0.042, 0.036, 0.00, 1.00),
+        ]
 
     capsules: List[CCapsule] = []
     for bname, r0_b, r1_b, f0, f1 in capsule_specs:
@@ -479,6 +525,148 @@ def build_body_capsules(
         capsules.append(cap)
 
     return capsules
+
+
+def make_capsule(
+    p0: Sequence[float],
+    p1: Sequence[float],
+    r0: float,
+    r1: Optional[float] = None,
+) -> CCapsule:
+    """Create a tapered `CCapsule` collider between world points `p0` and `p1`."""
+    cap = CCapsule()
+    cap.p0[0], cap.p0[1], cap.p0[2] = float(p0[0]), float(p0[1]), float(p0[2])
+    cap.p1[0], cap.p1[1], cap.p1[2] = float(p1[0]), float(p1[1]), float(p1[2])
+    cap.r0 = float(r0)
+    cap.r1 = float(r0 if r1 is None else r1)
+    return cap
+
+
+def build_weapon_capsules(
+    blade_base_world: Sequence[float],
+    blade_tip_world: Sequence[float],
+    *,
+    hilt_end_world: Optional[Sequence[float]] = None,
+    blade_radius: float = 0.022,
+    hilt_radius: float = 0.024,
+) -> List[CCapsule]:
+    """Build tapered collision capsules for an equipped weapon (blade + optional hilt)
+    so XPBD cloth/cape/skirt/hair deflect physically around the weapon during combat."""
+    b0 = np.asarray(blade_base_world, dtype=np.float64).reshape(3)
+    b1 = np.asarray(blade_tip_world, dtype=np.float64).reshape(3)
+    caps: List[CCapsule] = []
+    if float(np.linalg.norm(b1 - b0)) > 1e-3:
+        caps.append(make_capsule(b0, b1, blade_radius, blade_radius * 0.72))
+    if hilt_end_world is not None:
+        h0 = np.asarray(hilt_end_world, dtype=np.float64).reshape(3)
+        if float(np.linalg.norm(b0 - h0)) > 1e-3:
+            caps.append(make_capsule(h0, b0, hilt_radius, hilt_radius * 1.15))
+    return caps
+
+
+def resolve_part_penetration(
+    part: MeshPart,
+    capsules: Sequence[CCapsule],
+    *,
+    clearance: float = 0.004,
+    relax_iters: int = 6,
+    stiffness: float = 0.35,
+    pin_weights: Optional[np.ndarray] = None,
+    lib_path: Optional[Union[Path, str]] = None,
+) -> int:
+    """Push any penetrating vertices of `part` cleanly outside `capsules` in-place (C++20, UV-seam safe).
+
+    Returns the number of displaced canonical particles.
+    """
+    if len(part.V) == 0 or len(capsules) == 0:
+        return 0
+    lib = _get_xpbd_lib(lib_path=lib_path)
+    in_pos = np.ascontiguousarray(part.V, dtype=np.float32).reshape(-1, 3)
+    out_pos = np.empty_like(in_pos)
+    tris = np.ascontiguousarray(part.F, dtype=np.uint32).reshape(-1, 3) if len(part.F) > 0 else np.zeros((0, 3), dtype=np.uint32)
+    n_verts = int(len(in_pos))
+    n_tris = int(len(tris))
+    n_caps = len(capsules)
+
+    f_ptr = ctypes.POINTER(ctypes.c_float)
+    u32_ptr = ctypes.POINTER(ctypes.c_uint32)
+    cap_arr = (CCapsule * n_caps)(*capsules)
+
+    pins_ptr = f_ptr()
+    pins_arr: Optional[np.ndarray] = None
+    if pin_weights is not None:
+        pins_arr = np.ascontiguousarray(pin_weights, dtype=np.float32).reshape(-1)
+        if len(pins_arr) == n_verts:
+            pins_ptr = pins_arr.ctypes.data_as(f_ptr)
+
+    rc = int(
+        lib.b2m_phys_resolve_penetration(
+            in_pos.ctypes.data_as(f_ptr),
+            ctypes.c_int32(n_verts),
+            tris.ctypes.data_as(u32_ptr) if n_tris > 0 else u32_ptr(),
+            ctypes.c_int32(n_tris),
+            cap_arr,
+            ctypes.c_int32(n_caps),
+            pins_ptr,
+            ctypes.c_float(float(clearance)),
+            ctypes.c_int32(int(relax_iters)),
+            ctypes.c_float(float(stiffness)),
+            out_pos.ctypes.data_as(f_ptr),
+        )
+    )
+    if rc < 0:
+        _raise_xpbd_error(lib, "b2m_phys_resolve_penetration", rc)
+    if rc > 0:
+        part.V = out_pos
+        recompute_normals_and_tangents(part, recompute_tangents=True)
+    return rc
+
+
+def resolve_scene_penetration(
+    scene: SceneModel,
+    skeleton: SkeletonData,
+    bone_world_mats: np.ndarray,
+    *,
+    extra_capsules: Optional[Sequence[CCapsule]] = None,
+    pin_weights_map: Optional[Mapping[str, np.ndarray]] = None,
+    target_parts: Sequence[str] = ("outfit", "outfit_metal", "cape", "skirt"),
+    capsule_margin: float = 0.004,
+    clearance: float = 0.004,
+    relax_iters: int = 6,
+    stiffness: float = 0.35,
+    lib_path: Optional[Union[Path, str]] = None,
+) -> Dict[str, int]:
+    """Run C++20 posed garment/armor anti-penetration against all posed body, hand & weapon capsules.
+
+    Eliminates thigh/knee poke-through in lunges, wrist/forearm clipping into bracers,
+    and weapon blades slicing through garments. Returns `{part_name: displaced_particles}`.
+    """
+    caps = build_body_capsules(skeleton, bone_world_mats, extra_margin=capsule_margin, tight=True)
+    if extra_capsules:
+        caps.extend(extra_capsules)
+
+    displaced: Dict[str, int] = {}
+    for part in scene.parts:
+        if len(part.V) == 0:
+            continue
+        low = part.name.lower()
+        if not any(tok in low for tok in target_parts):
+            continue
+        is_metal = "metal" in low or "armor" in low or "plate" in low
+        part_clr = clearance * (0.65 if is_metal else 1.0)
+        part_stiff = min(0.75, stiffness + 0.25) if is_metal else stiffness
+        pw = pin_weights_map.get(part.name) if pin_weights_map is not None else None
+        n_disp = resolve_part_penetration(
+            part,
+            caps,
+            clearance=part_clr,
+            relax_iters=relax_iters,
+            stiffness=part_stiff,
+            pin_weights=pw,
+            lib_path=lib_path,
+        )
+        displaced[part.name] = n_disp
+    return displaced
 
 
 # ============================================================================
@@ -669,6 +857,8 @@ def simulate_scene_physics(
     sim_parts: Sequence[str] = ("hair", "outfit"),
     capsule_margin: float = 0.012,
     floor_y: float = 0.0,
+    extra_capsules: Optional[Sequence[CCapsule]] = None,
+    anti_penetration: bool = True,
     lib_path: Optional[Union[Path, str]] = None,
 ) -> Tuple[SceneModel, Dict[str, Any]]:
     """Auto-rig if needed, apply pose via DQS, and drape cloth/hair via C++20 XPBD.
@@ -713,6 +903,8 @@ def simulate_scene_physics(
         lib_path=lib_path,
     )
     capsules = build_body_capsules(skel, world_mats, extra_margin=capsule_margin)
+    if extra_capsules:
+        capsules.extend(extra_capsules)
 
     parts_metrics: Dict[str, Dict[str, Any]] = {}
     for idx, pins in pin_map.items():
@@ -756,12 +948,28 @@ def simulate_scene_physics(
             "has_nan": has_nan,
         }
 
+    anti_pen_counts: Dict[str, int] = {}
+    if anti_penetration:
+        pw_by_name = {draped_scene.parts[idx].name: pins for idx, pins in pin_map.items()}
+        anti_pen_counts = resolve_scene_penetration(
+            draped_scene,
+            skel,
+            world_mats,
+            extra_capsules=extra_capsules,
+            pin_weights_map=pw_by_name,
+            capsule_margin=0.004,
+            clearance=0.004,
+            relax_iters=5,
+            lib_path=lib_path,
+        )
+
     metrics: Dict[str, Any] = {
         "pose": pose if isinstance(pose, str) else ("custom" if pose is not None else "bind"),
         "steps": int(steps),
         "dt": float(dt),
         "wind": [float(wind[0]), float(wind[1]), float(wind[2])],
         "n_capsules": len(capsules),
+        "anti_penetration_displaced": anti_pen_counts,
         "simulated_parts": parts_metrics,
     }
     return draped_scene, metrics
@@ -820,6 +1028,8 @@ def simulate_scene_sequence(
     sim_parts: Sequence[str] = ("hair", "outfit"),
     capsule_margin: float = 0.012,
     floor_y: float = 0.0,
+    extra_capsules_fn: Optional[Callable[[int, float, np.ndarray], Sequence[CCapsule]]] = None,
+    anti_penetration: bool = True,
     lib_path: Optional[Union[Path, str]] = None,
 ) -> Iterator[SceneModel]:
     """Yield per-frame posed & XPBD-simulated SceneModel snapshots for video rendering.
@@ -885,6 +1095,8 @@ def simulate_scene_sequence(
         # Initialize solvers at frame 0 pose
         w0, s0 = _eval_frame_fk(0, 0.0)
         caps0 = build_body_capsules(skel, w0, extra_margin=capsule_margin)
+        if extra_capsules_fn is not None:
+            caps0.extend(extra_capsules_fn(0, 0.0, w0))
         wind0 = wind_fn(0, 0.0) if wind_fn is not None else wind
 
         for idx, pins in pin_map.items():
@@ -906,7 +1118,10 @@ def simulate_scene_sequence(
         for frame_idx in range(int(num_frames)):
             t = frame_idx * dt
             w_m, s_m = _eval_frame_fk(frame_idx, t)
+            extra_c: List[CCapsule] = list(extra_capsules_fn(frame_idx, t, w_m)) if extra_capsules_fn is not None else []
             caps = build_body_capsules(skel, w_m, extra_margin=capsule_margin)
+            if extra_c:
+                caps.extend(extra_c)
 
             if wind_fn is not None:
                 cur_wind = wind_fn(frame_idx, t)
@@ -939,12 +1154,26 @@ def simulate_scene_sequence(
                     recompute_normals_and_tangents(posed_p, recompute_tangents=True)
                 frame_parts.append(posed_p)
 
-            yield SceneModel(
+            frame_scene = SceneModel(
                 parts=frame_parts,
                 source_path=bind_scene.source_path,
                 skeleton=skel.clone(),
                 animations=[a.clone() for a in bind_scene.animations],
             )
+            if anti_penetration:
+                pw_by_name = {frame_scene.parts[idx].name: pins for idx, pins in pin_map.items()}
+                resolve_scene_penetration(
+                    frame_scene,
+                    skel,
+                    w_m,
+                    extra_capsules=extra_c if extra_c else None,
+                    pin_weights_map=pw_by_name,
+                    capsule_margin=0.004,
+                    clearance=0.004,
+                    relax_iters=4,
+                    lib_path=lib_path,
+                )
+            yield frame_scene
     finally:
         for solver in solvers.values():
             solver.close()
@@ -958,6 +1187,10 @@ __all__ = [
     "resolve_material_preset",
     "compute_pin_weights",
     "build_body_capsules",
+    "make_capsule",
+    "build_weapon_capsules",
+    "resolve_part_penetration",
+    "resolve_scene_penetration",
     "XpbdClothSolver",
     "simulate_scene_physics",
     "simulate_scene_sequence",

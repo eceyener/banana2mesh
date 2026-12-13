@@ -50,28 +50,38 @@ BONE_NAMES: Tuple[str, ...] = (
     "shin_r",         # 17
     "foot_r",         # 18
     "cape_root",      # 19
-    # Articulated Left Hand (5 fingers x 2 phalanges, group_id 10..14)
+    # Articulated Left Hand (5 fingers x 3 anatomical phalanges: prox/mid/dist, group_id 10..14)
     "thumb_prox_l",   # 20
-    "thumb_dist_l",   # 21
-    "index_prox_l",   # 22
-    "index_dist_l",   # 23
-    "middle_prox_l",  # 24
-    "middle_dist_l",  # 25
-    "ring_prox_l",    # 26
-    "ring_dist_l",    # 27
-    "pinky_prox_l",   # 28
-    "pinky_dist_l",   # 29
-    # Articulated Right Hand (5 fingers x 2 phalanges, group_id 15..19)
-    "thumb_prox_r",   # 30
-    "thumb_dist_r",   # 31
-    "index_prox_r",   # 32
-    "index_dist_r",   # 33
-    "middle_prox_r",  # 34
-    "middle_dist_r",  # 35
-    "ring_prox_r",    # 36
-    "ring_dist_r",    # 37
-    "pinky_prox_r",   # 38
-    "pinky_dist_r",   # 39
+    "thumb_mid_l",    # 21
+    "thumb_dist_l",   # 22
+    "index_prox_l",   # 23
+    "index_mid_l",    # 24
+    "index_dist_l",   # 25
+    "middle_prox_l",  # 26
+    "middle_mid_l",   # 27
+    "middle_dist_l",  # 28
+    "ring_prox_l",    # 29
+    "ring_mid_l",     # 30
+    "ring_dist_l",    # 31
+    "pinky_prox_l",   # 32
+    "pinky_mid_l",    # 33
+    "pinky_dist_l",   # 34
+    # Articulated Right Hand (5 fingers x 3 anatomical phalanges: prox/mid/dist, group_id 15..19)
+    "thumb_prox_r",   # 35
+    "thumb_mid_r",    # 36
+    "thumb_dist_r",   # 37
+    "index_prox_r",   # 38
+    "index_mid_r",    # 39
+    "index_dist_r",   # 40
+    "middle_prox_r",  # 41
+    "middle_mid_r",   # 42
+    "middle_dist_r",  # 43
+    "ring_prox_r",    # 44
+    "ring_mid_r",     # 45
+    "ring_dist_r",    # 46
+    "pinky_prox_r",   # 47
+    "pinky_mid_r",    # 48
+    "pinky_dist_r",   # 49
 )
 
 FINGER_NAMES: Tuple[str, ...] = ("thumb", "index", "middle", "ring", "pinky")
@@ -312,99 +322,139 @@ def _trs_mat4(
 HAND_POSE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
     "open": {
         "thumb_prox":  (-4.0, -8.0, -4.0),
-        "thumb_dist":  (0.0, 0.0, 2.0),
-        "index_prox":  (6.0, 0.0, 4.0),
-        "index_dist":  (0.0, 0.0, 4.0),
-        "middle_prox": (1.0, 0.0, 4.0),
-        "middle_dist": (0.0, 0.0, 4.0),
-        "ring_prox":   (-4.0, 0.0, 6.0),
-        "ring_dist":   (0.0, 0.0, 6.0),
-        "pinky_prox":  (-10.0, 0.0, 8.0),
-        "pinky_dist":  (0.0, 0.0, 8.0),
+        "thumb_mid":   (0.0, 0.0, 1.0),
+        "thumb_dist":  (0.0, 0.0, 1.0),
+        "index_prox":  (6.0, 0.0, 3.0),
+        "index_mid":   (0.0, 0.0, 3.0),
+        "index_dist":  (0.0, 0.0, 2.0),
+        "middle_prox": (1.0, 0.0, 3.0),
+        "middle_mid":  (0.0, 0.0, 3.0),
+        "middle_dist": (0.0, 0.0, 2.0),
+        "ring_prox":   (-4.0, 0.0, 5.0),
+        "ring_mid":    (0.0, 0.0, 4.0),
+        "ring_dist":   (0.0, 0.0, 3.0),
+        "pinky_prox":  (-10.0, 0.0, 6.0),
+        "pinky_mid":   (0.0, 0.0, 5.0),
+        "pinky_dist":  (0.0, 0.0, 4.0),
     },
     "relaxed": {
         "thumb_prox":  (8.0, 16.0, 10.0),
-        "thumb_dist":  (6.0, 8.0, 14.0),
-        "index_prox":  (2.0, 0.0, 16.0),
-        "index_dist":  (0.0, 0.0, 20.0),
-        "middle_prox": (0.0, 0.0, 24.0),
-        "middle_dist": (0.0, 0.0, 28.0),
-        "ring_prox":   (-2.0, 0.0, 32.0),
-        "ring_dist":   (0.0, 0.0, 36.0),
-        "pinky_prox":  (-4.0, 0.0, 40.0),
-        "pinky_dist":  (0.0, 0.0, 42.0),
+        "thumb_mid":   (4.0, 5.0, 9.0),
+        "thumb_dist":  (3.0, 3.0, 7.0),
+        "index_prox":  (2.0, 0.0, 14.0),
+        "index_mid":   (0.0, 0.0, 15.0),
+        "index_dist":  (0.0, 0.0, 9.0),
+        "middle_prox": (0.0, 0.0, 20.0),
+        "middle_mid":  (0.0, 0.0, 21.0),
+        "middle_dist": (0.0, 0.0, 12.0),
+        "ring_prox":   (-2.0, 0.0, 26.0),
+        "ring_mid":    (0.0, 0.0, 27.0),
+        "ring_dist":   (0.0, 0.0, 15.0),
+        "pinky_prox":  (-4.0, 0.0, 32.0),
+        "pinky_mid":   (0.0, 0.0, 31.0),
+        "pinky_dist":  (0.0, 0.0, 18.0),
     },
     "sword_grip": {
-        "thumb_prox":  (28.0, 46.0, 26.0),
-        "thumb_dist":  (22.0, 24.0, 42.0),
-        "index_prox":  (-3.0, 0.0, 68.0),
-        "index_dist":  (0.0, 0.0, 82.0),
-        "middle_prox": (0.0, 0.0, 74.0),
-        "middle_dist": (0.0, 0.0, 86.0),
-        "ring_prox":   (2.0, 0.0, 78.0),
-        "ring_dist":   (0.0, 0.0, 88.0),
-        "pinky_prox":  (4.0, 0.0, 82.0),
-        "pinky_dist":  (0.0, 0.0, 90.0),
+        "thumb_prox":  (26.0, 44.0, 24.0),
+        "thumb_mid":   (14.0, 15.0, 26.0),
+        "thumb_dist":  (10.0, 10.0, 20.0),
+        "index_prox":  (-3.0, 0.0, 56.0),
+        "index_mid":   (0.0, 0.0, 58.0),
+        "index_dist":  (0.0, 0.0, 34.0),
+        "middle_prox": (0.0, 0.0, 60.0),
+        "middle_mid":  (0.0, 0.0, 62.0),
+        "middle_dist": (0.0, 0.0, 36.0),
+        "ring_prox":   (2.0, 0.0, 64.0),
+        "ring_mid":    (0.0, 0.0, 64.0),
+        "ring_dist":   (0.0, 0.0, 38.0),
+        "pinky_prox":  (4.0, 0.0, 68.0),
+        "pinky_mid":   (0.0, 0.0, 66.0),
+        "pinky_dist":  (0.0, 0.0, 40.0),
     },
     "lantern_grip": {
-        "thumb_prox":  (22.0, 38.0, 22.0),
-        "thumb_dist":  (16.0, 18.0, 34.0),
-        "index_prox":  (0.0, 0.0, 66.0),
-        "index_dist":  (0.0, 0.0, 80.0),
-        "middle_prox": (0.0, 0.0, 72.0),
-        "middle_dist": (0.0, 0.0, 82.0),
-        "ring_prox":   (-2.0, 0.0, 48.0),
-        "ring_dist":   (0.0, 0.0, 52.0),
-        "pinky_prox":  (-6.0, 0.0, 30.0),
-        "pinky_dist":  (0.0, 0.0, 32.0),
+        "thumb_prox":  (20.0, 36.0, 20.0),
+        "thumb_mid":   (11.0, 12.0, 22.0),
+        "thumb_dist":  (8.0, 8.0, 16.0),
+        "index_prox":  (0.0, 0.0, 54.0),
+        "index_mid":   (0.0, 0.0, 56.0),
+        "index_dist":  (0.0, 0.0, 32.0),
+        "middle_prox": (0.0, 0.0, 58.0),
+        "middle_mid":  (0.0, 0.0, 58.0),
+        "middle_dist": (0.0, 0.0, 34.0),
+        "ring_prox":   (-2.0, 0.0, 40.0),
+        "ring_mid":    (0.0, 0.0, 38.0),
+        "ring_dist":   (0.0, 0.0, 22.0),
+        "pinky_prox":  (-6.0, 0.0, 26.0),
+        "pinky_mid":   (0.0, 0.0, 24.0),
+        "pinky_dist":  (0.0, 0.0, 14.0),
     },
     "fist": {
-        "thumb_prox":  (28.0, 48.0, 26.0),
-        "thumb_dist":  (22.0, 22.0, 38.0),
-        "index_prox":  (0.0, 0.0, 76.0),
-        "index_dist":  (0.0, 0.0, 80.0),
-        "middle_prox": (0.0, 0.0, 78.0),
-        "middle_dist": (0.0, 0.0, 82.0),
-        "ring_prox":   (0.0, 0.0, 80.0),
-        "ring_dist":   (0.0, 0.0, 82.0),
-        "pinky_prox":  (0.0, 0.0, 82.0),
-        "pinky_dist":  (0.0, 0.0, 82.0),
+        "thumb_prox":  (26.0, 46.0, 24.0),
+        "thumb_mid":   (15.0, 14.0, 26.0),
+        "thumb_dist":  (10.0, 10.0, 22.0),
+        "index_prox":  (0.0, 0.0, 64.0),
+        "index_mid":   (0.0, 0.0, 66.0),
+        "index_dist":  (0.0, 0.0, 38.0),
+        "middle_prox": (0.0, 0.0, 66.0),
+        "middle_mid":  (0.0, 0.0, 68.0),
+        "middle_dist": (0.0, 0.0, 40.0),
+        "ring_prox":   (0.0, 0.0, 68.0),
+        "ring_mid":    (0.0, 0.0, 68.0),
+        "ring_dist":   (0.0, 0.0, 40.0),
+        "pinky_prox":  (0.0, 0.0, 70.0),
+        "pinky_mid":   (0.0, 0.0, 68.0),
+        "pinky_dist":  (0.0, 0.0, 40.0),
     },
     "point": {
-        "thumb_prox":  (24.0, 44.0, 24.0),
-        "thumb_dist":  (18.0, 18.0, 36.0),
-        "index_prox":  (2.0, 0.0, 4.0),
-        "index_dist":  (0.0, 0.0, 4.0),
-        "middle_prox": (0.0, 0.0, 76.0),
-        "middle_dist": (0.0, 0.0, 80.0),
-        "ring_prox":   (0.0, 0.0, 78.0),
-        "ring_dist":   (0.0, 0.0, 82.0),
-        "pinky_prox":  (0.0, 0.0, 80.0),
-        "pinky_dist":  (0.0, 0.0, 82.0),
+        "thumb_prox":  (22.0, 42.0, 22.0),
+        "thumb_mid":   (12.0, 12.0, 24.0),
+        "thumb_dist":  (8.0, 8.0, 16.0),
+        "index_prox":  (2.0, 0.0, 3.0),
+        "index_mid":   (0.0, 0.0, 3.0),
+        "index_dist":  (0.0, 0.0, 2.0),
+        "middle_prox": (0.0, 0.0, 64.0),
+        "middle_mid":  (0.0, 0.0, 66.0),
+        "middle_dist": (0.0, 0.0, 38.0),
+        "ring_prox":   (0.0, 0.0, 66.0),
+        "ring_mid":    (0.0, 0.0, 68.0),
+        "ring_dist":   (0.0, 0.0, 40.0),
+        "pinky_prox":  (0.0, 0.0, 68.0),
+        "pinky_mid":   (0.0, 0.0, 68.0),
+        "pinky_dist":  (0.0, 0.0, 40.0),
     },
     "peace": {
-        "thumb_prox":  (26.0, 46.0, 24.0),
-        "thumb_dist":  (18.0, 18.0, 36.0),
-        "index_prox":  (10.0, 0.0, 6.0),
-        "index_dist":  (0.0, 0.0, 4.0),
-        "middle_prox": (-8.0, 0.0, 6.0),
-        "middle_dist": (0.0, 0.0, 4.0),
-        "ring_prox":   (0.0, 0.0, 78.0),
-        "ring_dist":   (0.0, 0.0, 80.0),
-        "pinky_prox":  (0.0, 0.0, 80.0),
-        "pinky_dist":  (0.0, 0.0, 82.0),
+        "thumb_prox":  (24.0, 44.0, 22.0),
+        "thumb_mid":   (12.0, 12.0, 24.0),
+        "thumb_dist":  (8.0, 8.0, 16.0),
+        "index_prox":  (10.0, 0.0, 4.0),
+        "index_mid":   (0.0, 0.0, 3.0),
+        "index_dist":  (0.0, 0.0, 2.0),
+        "middle_prox": (-8.0, 0.0, 4.0),
+        "middle_mid":  (0.0, 0.0, 3.0),
+        "middle_dist": (0.0, 0.0, 2.0),
+        "ring_prox":   (0.0, 0.0, 66.0),
+        "ring_mid":    (0.0, 0.0, 66.0),
+        "ring_dist":   (0.0, 0.0, 38.0),
+        "pinky_prox":  (0.0, 0.0, 68.0),
+        "pinky_mid":   (0.0, 0.0, 68.0),
+        "pinky_dist":  (0.0, 0.0, 40.0),
     },
     "spell_cast": {
         "thumb_prox":  (4.0, 14.0, 8.0),
-        "thumb_dist":  (6.0, 6.0, 10.0),
-        "index_prox":  (8.0, 0.0, 14.0),
-        "index_dist":  (0.0, 0.0, 18.0),
-        "middle_prox": (1.0, 0.0, 26.0),
-        "middle_dist": (0.0, 0.0, 34.0),
-        "ring_prox":   (-5.0, 0.0, 38.0),
-        "ring_dist":   (0.0, 0.0, 42.0),
-        "pinky_prox":  (-12.0, 0.0, 22.0),
-        "pinky_dist":  (0.0, 0.0, 24.0),
+        "thumb_mid":   (4.0, 4.0, 7.0),
+        "thumb_dist":  (3.0, 3.0, 6.0),
+        "index_prox":  (8.0, 0.0, 12.0),
+        "index_mid":   (0.0, 0.0, 13.0),
+        "index_dist":  (0.0, 0.0, 8.0),
+        "middle_prox": (1.0, 0.0, 22.0),
+        "middle_mid":  (0.0, 0.0, 24.0),
+        "middle_dist": (0.0, 0.0, 14.0),
+        "ring_prox":   (-5.0, 0.0, 32.0),
+        "ring_mid":    (0.0, 0.0, 30.0),
+        "ring_dist":   (0.0, 0.0, 18.0),
+        "pinky_prox":  (-12.0, 0.0, 18.0),
+        "pinky_mid":   (0.0, 0.0, 18.0),
+        "pinky_dist":  (0.0, 0.0, 11.0),
     },
 }
 
@@ -820,30 +870,45 @@ def build_skeleton_from_rig_profile(
         ("cape_root",    2, 6, cape_head,  cape_tail,   0.140 * s),
     ]
 
-    # Append 5 articulated fingers x 2 phalanges for Left (indices 20..29) and Right (indices 30..39)
-    # Exact anatomical coordinates measured in (along_fdir, palmar_in, lat_z) relative to wrist!
-    finger_layout: List[Tuple[str, Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float], float, float]] = [
-        ("thumb",  (0.030, 0.013,  0.036), (0.062, 0.020,  0.052), (0.097, 0.038,  0.060), 0.0090, 0.0075),
-        ("index",  (0.066, 0.022,  0.031), (0.102, 0.026,  0.031), (0.137, 0.026,  0.031), 0.0078, 0.0066),
-        ("middle", (0.068, 0.026,  0.011), (0.105, 0.032,  0.011), (0.139, 0.032,  0.011), 0.0078, 0.0066),
-        ("ring",   (0.066, 0.026, -0.011), (0.096, 0.034, -0.011), (0.123, 0.034, -0.011), 0.0074, 0.0062),
-        ("pinky",  (0.062, 0.024, -0.032), (0.087, 0.031, -0.032), (0.110, 0.032, -0.032), 0.0070, 0.0058),
+    # Append 5 articulated fingers x 3 anatomical phalanges (prox/mid/dist) matching C++20 46/31/23% split!
+    # Left hand: indices 20..34 (group_id 10..14); Right hand: indices 35..49 (group_id 15..19).
+    # Coordinates in (along_fdir, palmar_in, lat_z) relative to wrist: (p_mcp, p_pip, p_dip, p_tip, r_prox, r_mid, r_dist)
+    finger_layout: List[
+        Tuple[
+            str,
+            Tuple[float, float, float],
+            Tuple[float, float, float],
+            Tuple[float, float, float],
+            Tuple[float, float, float],
+            float,
+            float,
+            float,
+        ]
+    ] = [
+        ("thumb",  (0.030, 0.013,  0.036), (0.058, 0.019,  0.050), (0.080, 0.029,  0.057), (0.097, 0.038,  0.060), 0.0092, 0.0080, 0.0070),
+        ("index",  (0.066, 0.022,  0.031), (0.098, 0.025,  0.031), (0.120, 0.026,  0.031), (0.137, 0.026,  0.031), 0.0080, 0.0070, 0.0062),
+        ("middle", (0.068, 0.026,  0.011), (0.101, 0.031,  0.011), (0.123, 0.032,  0.011), (0.139, 0.032,  0.011), 0.0080, 0.0070, 0.0062),
+        ("ring",   (0.066, 0.026, -0.011), (0.093, 0.032, -0.011), (0.111, 0.034, -0.011), (0.123, 0.034, -0.011), 0.0076, 0.0066, 0.0058),
+        ("pinky",  (0.062, 0.024, -0.032), (0.084, 0.030, -0.032), (0.099, 0.031, -0.032), (0.110, 0.032, -0.032), 0.0072, 0.0062, 0.0054),
     ]
 
     for suffix, hand_idx, w_pos, fdir, uin, g_base in (
         ("l", 8, wrist_l, fdir_l, uin_l, 10),
         ("r", 12, wrist_r, fdir_r, uin_r, 15),
     ):
-        for fi, (fname, p_mcp, p_pip, p_tip, r_prox, r_dist) in enumerate(finger_layout):
+        for fi, (fname, p_mcp, p_pip, p_dip, p_tip, r_prox, r_mid, r_dist) in enumerate(finger_layout):
             def _fpt(c: Tuple[float, float, float]) -> np.ndarray:
                 return w_pos + fdir * (c[0] * s) + uin * (c[1] * s) + u_z * (c[2] * s)
 
             h_prox = _fpt(p_mcp)
-            h_dist = _fpt(p_pip)
+            h_mid = _fpt(p_pip)
+            h_dist = _fpt(p_dip)
             t_dist = _fpt(p_tip)
             prox_idx = len(specs)
-            specs.append((f"{fname}_prox_{suffix}", hand_idx, g_base + fi, h_prox, h_dist, r_prox * s))
-            specs.append((f"{fname}_dist_{suffix}", prox_idx, g_base + fi, h_dist, t_dist, r_dist * s))
+            mid_idx = prox_idx + 1
+            specs.append((f"{fname}_prox_{suffix}", hand_idx, g_base + fi, h_prox, h_mid, r_prox * s))
+            specs.append((f"{fname}_mid_{suffix}",  prox_idx, g_base + fi, h_mid,  h_dist, r_mid * s))
+            specs.append((f"{fname}_dist_{suffix}", mid_idx,  g_base + fi, h_dist, t_dist, r_dist * s))
 
     joints: List[JointDef] = []
     ibms = np.zeros((len(specs), 4, 4), dtype=np.float32)

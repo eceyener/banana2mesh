@@ -33,7 +33,12 @@ from banana2mesh.mesh_toolkit.glb_io import (
     SkeletonData,
     recompute_normals_and_tangents,
 )
-from banana2mesh.physics import _sample_animation_clip, simulate_scene_sequence
+from banana2mesh.physics import (
+    _sample_animation_clip,
+    build_weapon_capsules,
+    resolve_scene_penetration,
+    simulate_scene_sequence,
+)
 from banana2mesh.rig import (
     FINGER_NAMES,
     HAND_POSE_PRESETS,
@@ -711,69 +716,91 @@ def compute_fitted_hand_pose(
     side: str = "r",
     style: str = "power",
 ) -> Dict[str, Tuple[float, float, float]]:
-    """Analytically calibrate all 10 finger joint Euler angles to wrap a cylinder of `grip_radius_m`.
+    """Analytically calibrate all 15 3-phalanx finger joint Euler angles per hand to wrap `grip_radius_m`.
 
+    Distributes anatomical curl smoothly across MCP (`prox`), PIP (`mid`), and DIP (`dist`) joints.
     `side` may be `'r'`, `'l'`, or `'both'`.
-    `style` may be `'power'`, `'fencing'`, `'reverse'`, or any preset name in `rig.HAND_POSE_PRESETS`.
+    `style` may be `'power'`, `'fencing'`, `'precision'`, `'reverse'`, or any preset in `rig.HAND_POSE_PRESETS`.
     """
     st = (style or "power").strip().lower()
+    if st == "precision":
+        st = "fencing"
     if st in HAND_POSE_PRESETS:
         return build_hand_pose(st, side=side)
 
     r = _clamp(float(grip_radius_m), 0.008, 0.032)
     tightness = _clamp((0.026 - r) / 0.016, 0.0, 1.0)
 
-    # Interpolated curl angles (degrees) for canonical right hand (+curl_z curls inward toward +X palm)
-    mcp_base = 54.0 + 26.0 * tightness  # 54..80 deg
-    pip_base = 62.0 + 24.0 * tightness  # 62..86 deg
-    thumb_flex = 20.0 + 12.0 * tightness     # 20..32 deg
-    thumb_oppose = 36.0 + 16.0 * tightness   # 36..52 deg
-    thumb_curl = 20.0 + 12.0 * tightness     # 20..32 deg
-    thumb_d_flex = 16.0 + 10.0 * tightness   # 16..26 deg
-    thumb_d_opp = 16.0 + 10.0 * tightness    # 16..26 deg
-    thumb_d_curl = 32.0 + 14.0 * tightness   # 32..46 deg
+    # Smooth 3-phalanx curl distribution (MCP ~ 40%, PIP ~ 38%, DIP ~ 22% of total wrap)
+    mcp_base = 44.0 + 22.0 * tightness  # 44..66 deg
+    pip_base = 46.0 + 22.0 * tightness  # 46..68 deg
+    dip_base = 26.0 + 16.0 * tightness  # 26..42 deg
+    thumb_flex = 18.0 + 10.0 * tightness     # 18..28 deg
+    thumb_oppose = 34.0 + 14.0 * tightness   # 34..48 deg
+    thumb_curl = 18.0 + 10.0 * tightness     # 18..28 deg
+    thumb_m_flex = 10.0 + 6.0 * tightness    # 10..16 deg
+    thumb_m_opp = 10.0 + 6.0 * tightness     # 10..16 deg
+    thumb_m_curl = 20.0 + 10.0 * tightness   # 20..30 deg
+    thumb_d_flex = 8.0 + 4.0 * tightness     # 8..12 deg
+    thumb_d_opp = 8.0 + 4.0 * tightness      # 8..12 deg
+    thumb_d_curl = 16.0 + 8.0 * tightness    # 16..24 deg
 
     if st == "fencing":
         # Rapier / epee grip: index finger extended along ricasso, thumb pressed forward on flat
         tpl: Dict[str, Tuple[float, float, float]] = {
-            "thumb_prox":  (thumb_flex - 5.0, thumb_oppose - 8.0, thumb_curl - 4.0),
-            "thumb_dist":  (thumb_d_flex - 4.0, thumb_d_opp - 4.0, thumb_d_curl - 8.0),
-            "index_prox":  (6.0, 0.0, _clamp(mcp_base * 0.45, 22.0, 40.0)),
-            "index_dist":  (0.0, 0.0, _clamp(pip_base * 0.48, 26.0, 44.0)),
-            "middle_prox": (0.0, 0.0, _clamp(mcp_base + 2.0, 54.0, 84.0)),
-            "middle_dist": (0.0, 0.0, _clamp(pip_base + 2.0, 62.0, 88.0)),
-            "ring_prox":   (2.0, 0.0, _clamp(mcp_base + 5.0, 56.0, 86.0)),
-            "ring_dist":   (0.0, 0.0, _clamp(pip_base + 4.0, 64.0, 90.0)),
-            "pinky_prox":  (4.0, 0.0, _clamp(mcp_base + 8.0, 58.0, 88.0)),
-            "pinky_dist":  (0.0, 0.0, _clamp(pip_base + 5.0, 66.0, 92.0)),
+            "thumb_prox":  (thumb_flex - 4.0, thumb_oppose - 8.0, thumb_curl - 4.0),
+            "thumb_mid":   (thumb_m_flex - 3.0, thumb_m_opp - 3.0, thumb_m_curl - 6.0),
+            "thumb_dist":  (thumb_d_flex - 2.0, thumb_d_opp - 2.0, thumb_d_curl - 4.0),
+            "index_prox":  (6.0, 0.0, _clamp(mcp_base * 0.44, 18.0, 34.0)),
+            "index_mid":   (0.0, 0.0, _clamp(pip_base * 0.46, 20.0, 36.0)),
+            "index_dist":  (0.0, 0.0, _clamp(dip_base * 0.45, 12.0, 22.0)),
+            "middle_prox": (0.0, 0.0, _clamp(mcp_base + 2.0, 44.0, 70.0)),
+            "middle_mid":  (0.0, 0.0, _clamp(pip_base + 2.0, 46.0, 72.0)),
+            "middle_dist": (0.0, 0.0, _clamp(dip_base + 2.0, 26.0, 44.0)),
+            "ring_prox":   (2.0, 0.0, _clamp(mcp_base + 5.0, 46.0, 72.0)),
+            "ring_mid":    (0.0, 0.0, _clamp(pip_base + 4.0, 48.0, 74.0)),
+            "ring_dist":   (0.0, 0.0, _clamp(dip_base + 3.0, 28.0, 46.0)),
+            "pinky_prox":  (4.0, 0.0, _clamp(mcp_base + 8.0, 48.0, 74.0)),
+            "pinky_mid":   (0.0, 0.0, _clamp(pip_base + 5.0, 50.0, 76.0)),
+            "pinky_dist":  (0.0, 0.0, _clamp(dip_base + 4.0, 30.0, 48.0)),
         }
     elif st == "reverse":
         # Tight reverse icepick fist wrap with thumb locked firmly over index/middle knuckles
         tpl = {
-            "thumb_prox":  (_clamp(thumb_flex + 5.0, 22.0, 38.0), _clamp(thumb_oppose + 6.0, 40.0, 58.0), _clamp(thumb_curl + 5.0, 22.0, 38.0)),
-            "thumb_dist":  (_clamp(thumb_d_flex + 4.0, 18.0, 32.0), _clamp(thumb_d_opp + 4.0, 18.0, 30.0), _clamp(thumb_d_curl + 6.0, 36.0, 52.0)),
-            "index_prox":  (-1.0, 0.0, _clamp(mcp_base + 4.0, 58.0, 86.0)),
-            "index_dist":  (0.0, 0.0, _clamp(pip_base + 4.0, 66.0, 90.0)),
-            "middle_prox": (0.0, 0.0, _clamp(mcp_base + 6.0, 60.0, 88.0)),
-            "middle_dist": (0.0, 0.0, _clamp(pip_base + 5.0, 68.0, 92.0)),
-            "ring_prox":   (2.0, 0.0, _clamp(mcp_base + 8.0, 62.0, 90.0)),
-            "ring_dist":   (0.0, 0.0, _clamp(pip_base + 6.0, 70.0, 92.0)),
-            "pinky_prox":  (4.0, 0.0, _clamp(mcp_base + 10.0, 64.0, 92.0)),
-            "pinky_dist":  (0.0, 0.0, _clamp(pip_base + 6.0, 70.0, 92.0)),
+            "thumb_prox":  (_clamp(thumb_flex + 4.0, 20.0, 34.0), _clamp(thumb_oppose + 6.0, 38.0, 54.0), _clamp(thumb_curl + 4.0, 20.0, 34.0)),
+            "thumb_mid":   (_clamp(thumb_m_flex + 3.0, 12.0, 22.0), _clamp(thumb_m_opp + 3.0, 12.0, 22.0), _clamp(thumb_m_curl + 4.0, 22.0, 36.0)),
+            "thumb_dist":  (_clamp(thumb_d_flex + 2.0, 10.0, 18.0), _clamp(thumb_d_opp + 2.0, 10.0, 18.0), _clamp(thumb_d_curl + 4.0, 18.0, 30.0)),
+            "index_prox":  (-1.0, 0.0, _clamp(mcp_base + 4.0, 48.0, 72.0)),
+            "index_mid":   (0.0, 0.0, _clamp(pip_base + 4.0, 50.0, 74.0)),
+            "index_dist":  (0.0, 0.0, _clamp(dip_base + 3.0, 28.0, 46.0)),
+            "middle_prox": (0.0, 0.0, _clamp(mcp_base + 6.0, 50.0, 74.0)),
+            "middle_mid":  (0.0, 0.0, _clamp(pip_base + 5.0, 52.0, 76.0)),
+            "middle_dist": (0.0, 0.0, _clamp(dip_base + 4.0, 30.0, 48.0)),
+            "ring_prox":   (2.0, 0.0, _clamp(mcp_base + 8.0, 52.0, 76.0)),
+            "ring_mid":    (0.0, 0.0, _clamp(pip_base + 6.0, 54.0, 76.0)),
+            "ring_dist":   (0.0, 0.0, _clamp(dip_base + 4.0, 30.0, 48.0)),
+            "pinky_prox":  (4.0, 0.0, _clamp(mcp_base + 10.0, 54.0, 78.0)),
+            "pinky_mid":   (0.0, 0.0, _clamp(pip_base + 6.0, 54.0, 78.0)),
+            "pinky_dist":  (0.0, 0.0, _clamp(dip_base + 4.0, 30.0, 48.0)),
         }
     else:
-        # "power": natural progressive sword/polearm grip wrap
+        # "power": natural progressive 3-phalanx sword/polearm grip wrap
         tpl = {
             "thumb_prox":  (thumb_flex, thumb_oppose, thumb_curl),
+            "thumb_mid":   (thumb_m_flex, thumb_m_opp, thumb_m_curl),
             "thumb_dist":  (thumb_d_flex, thumb_d_opp, thumb_d_curl),
-            "index_prox":  (-3.0, 0.0, _clamp(mcp_base - 3.0, 50.0, 82.0)),
-            "index_dist":  (0.0, 0.0, _clamp(pip_base - 2.0, 58.0, 88.0)),
-            "middle_prox": (0.0, 0.0, _clamp(mcp_base + 1.0, 54.0, 84.0)),
-            "middle_dist": (0.0, 0.0, _clamp(pip_base + 1.0, 62.0, 88.0)),
-            "ring_prox":   (2.0, 0.0, _clamp(mcp_base + 4.0, 56.0, 86.0)),
-            "ring_dist":   (0.0, 0.0, _clamp(pip_base + 3.0, 64.0, 90.0)),
-            "pinky_prox":  (4.0, 0.0, _clamp(mcp_base + 7.0, 58.0, 88.0)),
-            "pinky_dist":  (0.0, 0.0, _clamp(pip_base + 4.0, 66.0, 92.0)),
+            "index_prox":  (-3.0, 0.0, _clamp(mcp_base - 3.0, 40.0, 68.0)),
+            "index_mid":   (0.0, 0.0, _clamp(pip_base - 2.0, 44.0, 70.0)),
+            "index_dist":  (0.0, 0.0, _clamp(dip_base - 2.0, 24.0, 42.0)),
+            "middle_prox": (0.0, 0.0, _clamp(mcp_base + 1.0, 44.0, 70.0)),
+            "middle_mid":  (0.0, 0.0, _clamp(pip_base + 1.0, 46.0, 72.0)),
+            "middle_dist": (0.0, 0.0, _clamp(dip_base + 1.0, 26.0, 44.0)),
+            "ring_prox":   (2.0, 0.0, _clamp(mcp_base + 4.0, 46.0, 72.0)),
+            "ring_mid":    (0.0, 0.0, _clamp(pip_base + 3.0, 48.0, 74.0)),
+            "ring_dist":   (0.0, 0.0, _clamp(dip_base + 2.0, 28.0, 46.0)),
+            "pinky_prox":  (4.0, 0.0, _clamp(mcp_base + 7.0, 48.0, 74.0)),
+            "pinky_mid":   (0.0, 0.0, _clamp(pip_base + 4.0, 50.0, 74.0)),
+            "pinky_dist":  (0.0, 0.0, _clamp(dip_base + 3.0, 30.0, 46.0)),
         }
 
     sd_key = (side or "r").strip().lower()
@@ -1167,6 +1194,7 @@ def equip_weapon(
     offhand_weapon: Optional[SceneModel] = None,
     offhand_type: Optional[str] = None,
     part_prefix: str = "weapon_",
+    anti_penetration: bool = True,
 ) -> Tuple[SceneModel, Dict[str, Any]]:
     """Prepare and attach primary (and optional offhand) weapon(s) to a character SceneModel.
 
@@ -1331,6 +1359,20 @@ def equip_weapon(
             root_offset=root_off,
             quat_overrides=quat_overrides,
         )
+        if anti_penetration:
+            b_base_w = (W_sock @ np.array([*analysis.blade_base_local, 1.0], dtype=np.float64))[:3]
+            b_tip_w = (W_sock @ np.array([*analysis.blade_tip_local, 1.0], dtype=np.float64))[:3]
+            h_end_w = (W_sock @ np.array([*analysis.secondary_grip_local, 1.0], dtype=np.float64))[:3]
+            w_caps = build_weapon_capsules(b_base_w, b_tip_w, hilt_end_world=h_end_w)
+            resolve_scene_penetration(
+                out_scene,
+                skel,
+                world_mats,
+                extra_capsules=w_caps,
+                capsule_margin=0.004,
+                clearance=0.004,
+                relax_iters=5,
+            )
         added_parts.extend(
             _append_weapon_parts(out_scene, prep_primary, W_sock, primary_bone_idx, part_prefix, bind_attach=False)
         )
@@ -2103,7 +2145,7 @@ def build_combat_animation(
     finger_joints: List[str] = []
     for sd in ("l", "r"):
         for fn in FINGER_NAMES:
-            for seg in ("prox", "dist"):
+            for seg in ("prox", "mid", "dist"):
                 jn = f"{fn}_{seg}_{sd}"
                 if jn in joint_map:
                     finger_joints.append(jn)
@@ -2427,6 +2469,8 @@ def simulate_combat_sequence(
     trail_window: int = 7,
     sim_parts: Sequence[str] = ("hair", "outfit"),
     use_dqs: bool = True,
+    anti_penetration: bool = True,
+    weapon_collision: bool = True,
 ) -> Iterator[SceneModel]:
     """Yield per-frame combat-animated, XPBD cloth/hair-simulated SceneModel snapshots.
 
@@ -2488,6 +2532,22 @@ def simulate_combat_sequence(
         ulnar_deg=eff_ulnar,
     )
 
+    def _weapon_caps_fn(_f_idx: int, _t: float, w_mats: np.ndarray) -> List[Any]:
+        if not weapon_collision or weapon_scene is None:
+            return []
+        W_sock = compute_wrist_aligned_socket(
+            skel,
+            "hand_r",
+            w_mats,
+            weapon_type=weapon_type,
+            ulnar_deg=eff_ulnar,
+            grip_radius_m=grip_radius_m,
+        )
+        b_base_w = (W_sock @ blade_base_local)[:3]
+        b_tip_w = (W_sock @ blade_tip_local)[:3]
+        h_end_w = (W_sock @ np.array([sec_local[0], sec_local[1], sec_local[2], 1.0], dtype=np.float64))[:3]
+        return build_weapon_capsules(b_base_w, b_tip_w, hilt_end_world=h_end_w)
+
     seq_iter = simulate_scene_sequence(
         work,
         num_frames=num_frames,
@@ -2497,6 +2557,8 @@ def simulate_combat_sequence(
         warmup_steps=warmup_steps,
         sim_parts=sim_parts,
         use_dqs=use_dqs,
+        extra_capsules_fn=_weapon_caps_fn if (weapon_collision and weapon_scene is not None) else None,
+        anti_penetration=anti_penetration,
     )
 
     if not slash_trail:

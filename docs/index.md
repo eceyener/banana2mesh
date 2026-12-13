@@ -1,6 +1,6 @@
-# Banana2Mesh v1.2 Architecture & Studio Guide
+# Banana2Mesh v1.3 Architecture & Studio Guide
 
-**Banana2Mesh v1.2** is a **zero-GPU, zero-3D-neural-weights** hybrid 3D asset studio built on a standalone **C++20 native core** and a fluent **Python SDK + Agent-first CLI**. It combines exact procedural CAD/CSG modeling, parametric character anatomy & garment auto-fitting, 40-bone articulated 5-finger glTF 2.0 auto-rigging & Dual-Quaternion Skinning (DQS), C++20 XPBD cloth/hair physics, weapon auto-grip/wrist-alignment + analytic 2-bone Arm IK martial-arts combat choreography, frontier 2D multimodal view synthesis (**Gemini Nano Banana 3**), pixel-locked hybrid UV painting/fusion, and a 19-command CPU mesh post-processing toolkit.
+**Banana2Mesh v1.3** is a **zero-GPU, zero-3D-neural-weights** hybrid 3D asset studio built on a standalone **C++20 native core** and a fluent **Python SDK + Agent-first CLI**. It combines exact procedural CAD/CSG modeling, parametric character anatomy with sculpted 50-bone 3-phalanx hands & garment auto-fitting, glTF 2.0 auto-rigging & Dual-Quaternion Skinning (DQS), C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip/wrist-alignment + 2-hand Arm IK martial-arts combat, Nano Banana 3 Master Keyframe → 3D skeletal animation, pixel-locked hybrid UV painting/fusion, and a 19-command CPU mesh post-processing toolkit.
 
 ---
 
@@ -58,7 +58,8 @@ Every CLI subcommand (`gen`, `gen-character`, `reconstruct`, `cad`, `char`, `hyb
 | [CAD & CSG Kernel](cad-kernel.md) | All primitives, sweeps, 5-mode CSG, 4 dihedral fillets, deformers, remeshing, C11 ABI |
 | [Parametric Character & AutoFit](parametric-character.md) | 9-slider `BodyParams`, presets, hair/outfits/wings, `rig_profile`, face normals, `SpatialBodyGrid` |
 | [Rigging, Prop Sockets & XPBD Physics](rig-and-physics.md) | 40-bone articulated 5-finger glTF 2.0 skinning & animations, DQS posing, 8 hand poses, prop sockets, C++20 XPBD cloth & hair physics |
-| [Weapon Auto-Grip & Combat System](combat-system.md) | **New in v1.2:** PCA weapon alignment, radius-fitted palm grip, wrist-aligned sockets, analytic 2-bone Arm IK, 7 martial-arts combos & slash trails |
+| [Weapon Auto-Grip & Combat System](combat-system.md) | PCA weapon alignment, radius-fitted palm grip, wrist-aligned sockets, analytic 2-bone Arm IK, 7 martial-arts combos & slash trails |
+| [AI Keyframe Motion & Anti-Penetration](ai-keyframe-motion.md) | **New in v1.3:** Nano Banana 3 Master Keyframes → 50-bone 3D IK & Squad spline animations, sculpted 3-phalanx hands, C++20 garment/weapon anti-penetration |
 | [Hybrid Guide Workflow](hybrid-guide-workflow.md) | `render_ortho_guides`, `GuideCalibration`, Nano Banana 3 conditioning, `project` vs `fuse` |
 | [Mesh Post-Processing Toolkit](mesh-toolkit.md) | All 19 `banana2mesh mesh` subcommands & the Agent `Inspect → Render → Repair → Verify` loop |
 | [CLI Reference](cli-reference.md) | Complete CLI cheat sheet across all command groups + `--json` output contract |
