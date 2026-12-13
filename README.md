@@ -1,6 +1,6 @@
-# Banana2Mesh v1.1 — Use Gemini Nano Banana to Create 3D Assets
+# Banana2Mesh v1.2 — Use Gemini Nano Banana to Create 3D Assets
 
-**No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped, rigged & cloth-simulated** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core** (Surface Nets + Procedural CAD/CSG + Parametric Character & AutoFit + glTF 2.0 Skinning & XPBD Cloth/Hair Physics), **Gemini Nano Banana 3** multi-view synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
+**No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped, 40-bone rigged, combat-animated & cloth-simulated** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core** (Surface Nets + Procedural CAD/CSG + Parametric Character & AutoFit + glTF 2.0 Skinning & XPBD Cloth/Hair Physics), **Weapon Auto-Grip & 2-Hand Arm IK Martial-Arts Combat**, **Gemini Nano Banana 3** multi-view synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
 
 <p align="center">
   <img src="assets/showcase_turntable.gif" alt="Banana2Mesh v1.0 — 360° PBR & Clay Normal-Relief Showcase (No GPU, No 3D AI Model)" width="100%" />
@@ -56,11 +56,43 @@ guides = scene.render_guides("output/guides", layout="6view", tile_res=512)
 plan = scene.paint_with_ai("ivory and rose-gold valkyrie plate", "output/valkyrie_pbr", mode="project", dry_run=True)
 ```
 
-> **Documentation & Runnable Examples:** Browse the full [v1.1 Documentation](docs/index.md) ([Python SDK](docs/python-sdk.md), [CAD Kernel](docs/cad-kernel.md), [Parametric Character](docs/parametric-character.md), [Rigging & XPBD Physics](docs/rig-and-physics.md), [Hybrid Workflow](docs/hybrid-guide-workflow.md), [Mesh Toolkit](docs/mesh-toolkit.md), [CLI Reference](docs/cli-reference.md)) and run the zero-cost scripts in [`examples/`](examples/):
+> **Documentation & Runnable Examples:** Browse the full [v1.2 Documentation](docs/index.md) ([Python SDK](docs/python-sdk.md), [CAD Kernel](docs/cad-kernel.md), [Parametric Character](docs/parametric-character.md), [Rigging & XPBD Physics](docs/rig-and-physics.md), [Weapon Auto-Grip & Combat](docs/combat-system.md), [Hybrid Workflow](docs/hybrid-guide-workflow.md), [Mesh Toolkit](docs/mesh-toolkit.md), [CLI Reference](docs/cli-reference.md)) and run the zero-cost scripts in [`examples/`](examples/):
 > - [`examples/01_cad_weapon_assembly.py`](examples/01_cad_weapon_assembly.py)
 > - [`examples/02_parametric_character_studio.py`](examples/02_parametric_character_studio.py)
 > - [`examples/03_hybrid_guide_and_polish.py`](examples/03_hybrid_guide_and_polish.py)
 > - [`examples/04_rig_and_cloth_physics.py`](examples/04_rig_and_cloth_physics.py)
+> - [`examples/05_combat_choreography.py`](examples/05_combat_choreography.py)
+
+---
+
+## New in v1.2: Weapon Auto-Grip, 2-Hand Arm IK & Martial-Arts Combat System
+
+Snap any 3D weapon cleanly into a character's palm, align the blade anatomically along the wrist strike line, lock the off-hand onto two-handed hilts with **sub-millimeter analytic 2-bone Arm IK (`< 0.5 mm`)**, and drive **7 martial-arts glTF 2.0 combat animations** with **hit-stop**, **luminous translucent slash-trail arcs**, and live **C++20 XPBD cloth & hair physics** — **100% on CPU at `$0`**:
+
+<p align="center">
+  <img src="assets/combat_combo_showcase.gif" alt="Banana2Mesh v1.2 — 2-Hand Arm IK Katana Slash Combo & Overhead Cleave with Glowing Slash Trails & XPBD Cloth/Hair" width="100%" />
+</p>
+
+| 2-Hand Chudan-no-Kamae Grip Closeup (`0.0001 mm` IK Lock) | 6 Martial-Arts Moves (`Chudan`, `Jodan`, `Kesa-Giri`, `Iaido`, `Thrust`, `Parry`) |
+| :---: | :---: |
+| ![2-Hand Arm IK Katana Grip Closeup](assets/combat_twohand_closeup.png) | ![6-Move Martial-Arts Combat Showcase](assets/combat_moves_6panel.png) |
+
+- **PCA Weapon Auto-Grip & Wrist-Aligned Palm Sockets (`b2m.combat` / `banana2mesh combat`)**: Automatically reorients sideways or inverted weapon meshes via covariance-PCA (`det = +1`), wraps all 10 articulated finger joints around the exact measured handle radius (`compute_fitted_hand_pose`), and aligns the blade along the wrist's natural ulnar deviation across **8 weapon profiles** (`katana`, `broadsword`, `greatsword`, `rapier`, `dagger`, `dagger_reverse`, `spear`, `axe`).
+- **Analytic 2-Bone Arm IK (`solve_arm_ik_2bone`)**: Closed-form Law-of-Cosines arm IK solves directly for the lower-hilt palm pocket with planar elbow-hinge frames and smooth `ik_weight` slerp blending between 1-hand and 2-hand strikes (`0.0001 mm` lock error in static stances, `0.12 mm` mean error across live 3-hit combos).
+- **7 Martial-Arts Combat Moves & Luminous Slash Trails (`build_combat_animation` / `simulate_combat_sequence`)**: Export 41-track glTF 2.0 combat clips (`combat_idle_stance`, `katana_slash_combo`, `iaido_quickdraw`, `overhead_cleave`, `valkyrie_thrust`, `guard_parry_riposte`, `dual_blade_dance`) with anticipation/follow-through easing, impact hit-stop frames, velocity-gated Catmull-Rom translucent slash ribbons (`alpha_mode="BLEND"`), and dual-wielding (`--offhand`). → [Weapon Auto-Grip & Combat System Guide](docs/combat-system.md)
+
+```bash
+# Auto-align katana into palm + embed 4 glTF 2.0 martial-arts combat clips with 2-hand IK ($0)
+uv run banana2mesh combat equip valkyrie.glb katana_4k.glb \
+  --weapon-type katana \
+  --anim combat_idle_stance,katana_slash_combo,overhead_cleave,iaido_quickdraw \
+  -o valkyrie_combat.glb --json
+
+# Bake a static 2-hand Chudan guard stance with sub-mm off-hand hilt lock ($0)
+uv run banana2mesh combat equip valkyrie.glb katana_4k.glb \
+  --weapon-type katana --pose combat_idle_stance --two-hand-ik \
+  -o valkyrie_chudan_2h.glb --json
+```
 
 ---
 

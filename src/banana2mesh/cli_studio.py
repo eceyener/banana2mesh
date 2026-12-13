@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from banana2mesh import cad, character_param as char_mod, hybrid, physics as phys_mod, rig as rig_mod
+from banana2mesh import cad, character_param as char_mod, combat as combat_mod, hybrid, physics as phys_mod, rig as rig_mod
 from banana2mesh.mesh_toolkit.glb_io import SceneModel, load_mesh, save_mesh
 from banana2mesh.presets import DEFAULT_PRESET
 from banana2mesh.providers import DEFAULT_PROVIDER, PROVIDER_REGISTRY
@@ -523,6 +523,83 @@ def _cmd_physics_simulate(args: argparse.Namespace) -> int:
     )
 
 
+# ---------------------------------------------------------------------------
+# banana2mesh combat ...
+# ---------------------------------------------------------------------------
+
+def _cmd_combat_moves(args: argparse.Namespace) -> int:
+    moves_info = {
+        name: {
+            "duration": spec.default_duration,
+            "two_hand": spec.default_two_hand,
+            "keyframes": len(spec.keyframes),
+            "description": spec.description,
+        }
+        for name, spec in combat_mod.COMBAT_MOVES.items()
+    }
+    return _emit({"ok": True, "op": "combat:moves", "moves": moves_info}, args.json)
+
+
+def _cmd_combat_weapons(args: argparse.Namespace) -> int:
+    weapons_info = {
+        name: {
+            "ulnar_deg": wp.ulnar_deg,
+            "blade_length": wp.blade_length,
+            "hilt_length": wp.hilt_length,
+            "hilt_width": wp.hilt_width,
+            "two_hand_gap": wp.two_hand_gap,
+            "reverse_grip": wp.reverse_grip,
+            "grip_style": wp.grip_style,
+        }
+        for name, wp in combat_mod.WEAPON_PROFILES.items()
+    }
+    return _emit({"ok": True, "op": "combat:weapons", "weapons": weapons_info}, args.json)
+
+
+def _cmd_combat_equip(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.character)
+    weapon = load_mesh(args.weapon)
+    offhand = load_mesh(args.offhand) if args.offhand else None
+    rp = _load_optional_rig_profile(args.rig_profile)
+    equipped, info = combat_mod.equip_weapon(
+        scene,
+        weapon,
+        rig_profile=rp,
+        weapon_type=args.weapon_type,
+        bone_name=args.bone,
+        refine_proportions=not bool(args.no_refine),
+        blade_length=args.blade_length,
+        ulnar_deg=args.ulnar_deg,
+        pose=args.pose,
+        two_hand_ik=bool(args.two_hand_ik),
+        offhand_weapon=offhand,
+        offhand_type=args.offhand_type,
+    )
+    if args.anim:
+        assert equipped.skeleton is not None
+        for mname in [t.strip() for t in args.anim.split(",") if t.strip()]:
+            clip = combat_mod.build_combat_animation(
+                equipped.skeleton,
+                move=mname,
+                weapon_type=args.weapon_type,
+                grip_radius_m=float(info.get("grip_radius_m", 0.016)),
+                two_hand_ik=True if args.two_hand_ik else None,
+                ulnar_deg=args.ulnar_deg,
+            )
+            equipped.animations.append(clip)
+    out_info = save_mesh(equipped, args.out)
+    return _emit(
+        {
+            "ok": True,
+            "op": "combat:equip",
+            "equip": info,
+            "animations": [a.name for a in equipped.animations],
+            "output": out_info,
+        },
+        args.json,
+    )
+
+
 def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Attach `cad`, `char`, and `hybrid` subcommand groups to the main banana2mesh CLI."""
     # 1) cad
@@ -802,3 +879,39 @@ def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.A
     p_fs.add_argument("-o", "--out", required=True, help="Output draped scene .glb or .obj.")
     p_fs.add_argument("--json", action="store_true")
     p_fs.set_defaults(func=_cmd_physics_simulate)
+
+    # 6) combat (universal weapon auto-grip, wrist alignment, 2-bone Arm IK & 7 martial-arts combat moves)
+    p_cmb = subparsers.add_parser(
+        "combat",
+        help="Universal weapon palm-grip/wrist aligner, 2-bone Arm IK, and martial-arts glTF 2.0 combat animations ($0).",
+    )
+    bsub = p_cmb.add_subparsers(dest="combat_action", required=True)
+
+    p_cm = bsub.add_parser("moves", help="List all 7 built-in martial-arts combat animations & stances.")
+    p_cm.add_argument("--json", action="store_true")
+    p_cm.set_defaults(func=_cmd_combat_moves)
+
+    p_cw = bsub.add_parser("weapons", help="List all 8 built-in weapon grip & wrist-alignment profiles.")
+    p_cw.add_argument("--json", action="store_true")
+    p_cw.set_defaults(func=_cmd_combat_weapons)
+
+    p_ce = bsub.add_parser(
+        "equip",
+        help="Auto-orient, radius-fit fingers, wrist-align, and equip a weapon (with optional 2-hand IK & glTF combat clips) ($0).",
+    )
+    p_ce.add_argument("character", help="Input character .glb.")
+    p_ce.add_argument("weapon", help="Primary weapon .glb or .obj.")
+    p_ce.add_argument("--weapon-type", default="katana", choices=sorted(combat_mod.WEAPON_PROFILES.keys()))
+    p_ce.add_argument("--bone", default="hand_r", help="Primary weapon bone (default: hand_r).")
+    p_ce.add_argument("--offhand", default=None, help="Optional offhand weapon .glb/.obj for dual-wielding.")
+    p_ce.add_argument("--offhand-type", default=None, choices=sorted(combat_mod.WEAPON_PROFILES.keys()))
+    p_ce.add_argument("--rig-profile", default=None, help="Optional rig_profile.json.")
+    p_ce.add_argument("--pose", default=None, help="Optional pose or combat move name to bake statically.")
+    p_ce.add_argument("--two-hand-ik", action="store_true", help="Lock left hand onto lower hilt via analytic 2-bone Arm IK.")
+    p_ce.add_argument("--anim", default=None, help="Comma-separated combat animation clips to embed in glTF 2.0.")
+    p_ce.add_argument("--blade-length", type=float, default=None, help="Optional refined blade length override (meters).")
+    p_ce.add_argument("--ulnar-deg", type=float, default=None, help="Override wrist ulnar deviation angle in degrees.")
+    p_ce.add_argument("--no-refine", action="store_true", help="Skip automatic sword proportion refinement.")
+    p_ce.add_argument("-o", "--out", required=True, help="Output rigged/posed combat .glb.")
+    p_ce.add_argument("--json", action="store_true")
+    p_ce.set_defaults(func=_cmd_combat_equip)

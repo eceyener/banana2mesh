@@ -65,10 +65,25 @@ def _render_single_view(
     zbuf = np.full((res, res), -1e9, dtype=np.float32)
     shade_low = shade.lower()
 
-    for pi in part_indices:
+    # Render opaque parts first, translucent BLEND parts (e.g. slash trails) last!
+    opaque_idx = [
+        pi for pi in part_indices
+        if scene.parts[pi].material.alpha_mode.upper() != "BLEND"
+        and float(scene.parts[pi].material.base_color_factor[3]) >= 0.99
+    ]
+    blend_idx = [pi for pi in part_indices if pi not in opaque_idx]
+
+    for pi in opaque_idx + blend_idx:
         part = scene.parts[pi]
         if len(part.V) == 0 or len(part.F) == 0:
             continue
+        is_blend = (
+            part.material.alpha_mode.upper() == "BLEND"
+            or float(part.material.base_color_factor[3]) < 0.99
+        )
+        blend_alpha = float(np.clip(part.material.base_color_factor[3], 0.05, 0.95)) if is_blend else 1.0
+        # Prevent double-blending overlapping pixels inside a single translucent ribbon part
+        blend_written = np.zeros((res, res), dtype=bool) if is_blend else None
         part.ensure_normals()
         V = part.V - center[None, :]
         N = part.N
@@ -224,8 +239,21 @@ def _render_single_view(
                     lit = albedo * (0.30 + diff_scale * (0.68 * nd1 + 0.25 * nd2)) + spec + rim * spec_tint
                     rgb_out = np.clip(lit, 0.0, 1.0)
 
-            zbuf[vv_s, uu_s] = zz_s
-            img[vv_s, uu_s] = (rgb_out * 255.0).astype(np.uint8)
+            if is_blend and blend_written is not None:
+                fresh = ~blend_written[vv_s, uu_s]
+                if not np.any(fresh):
+                    return
+                vv_s, uu_s = vv_s[fresh], uu_s[fresh]
+                # Emissive luminous alpha blend for sleek anime slash arcs (does not clobber zbuf)
+                fg = np.clip(albedo[fresh] * 1.15, 0.0, 1.0) if shade_low == "pbr" else rgb_out[fresh]
+                bg = img[vv_s, uu_s].astype(np.float32) / 255.0
+                # Blend + subtle additive highlight
+                blended = np.clip(bg * (1.0 - blend_alpha * 0.65) + fg * blend_alpha, 0.0, 1.0)
+                img[vv_s, uu_s] = (blended * 255.0).astype(np.uint8)
+                blend_written[vv_s, uu_s] = True
+            else:
+                zbuf[vv_s, uu_s] = zz_s
+                img[vv_s, uu_s] = (rgb_out * 255.0).astype(np.uint8)
 
         # Bucket 1: Fast vectorized barycentric pass for small/medium triangles (span <= 22 px)
         small = max_span <= 22.0

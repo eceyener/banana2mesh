@@ -1140,6 +1140,82 @@ class Scene:
         out.last_report = metrics
         return out
 
+    def equip_weapon(
+        self,
+        weapon: Union["Mesh", "Scene", SceneModel, Path, str],
+        *,
+        rig_profile: Optional[Dict[str, Any]] = None,
+        weapon_type: str = "katana",
+        bone_name: str = "hand_r",
+        refine_proportions: bool = True,
+        blade_length: Optional[float] = None,
+        ulnar_deg: Optional[float] = None,
+        pose: Optional[Union[str, Dict[str, Tuple[float, float, float]]]] = None,
+        two_hand_ik: bool = False,
+        offhand_weapon: Optional[Union["Mesh", "Scene", SceneModel, Path, str]] = None,
+        offhand_type: Optional[str] = None,
+    ) -> "Scene":
+        """Auto-orient, radius-fit 5 fingers, wrist-align, and equip a weapon (with optional 2-hand IK)."""
+        from banana2mesh import combat as combat_mod
+
+        def _unwrap(obj: Union["Mesh", "Scene", SceneModel, Path, str]) -> SceneModel:
+            if isinstance(obj, Mesh):
+                return obj.to_scene().model
+            if isinstance(obj, Scene):
+                return obj.model
+            if isinstance(obj, (str, Path)):
+                return load_mesh(obj)
+            return obj
+
+        equipped, info = combat_mod.equip_weapon(
+            self._model,
+            _unwrap(weapon),
+            rig_profile=rig_profile,
+            weapon_type=weapon_type,
+            bone_name=bone_name,
+            refine_proportions=refine_proportions,
+            blade_length=blade_length,
+            ulnar_deg=ulnar_deg,
+            pose=pose,
+            two_hand_ik=two_hand_ik,
+            offhand_weapon=_unwrap(offhand_weapon) if offhand_weapon is not None else None,
+            offhand_type=offhand_type,
+        )
+        out = Scene(equipped)
+        out.last_report = info
+        return out
+
+    def add_combat_animation(
+        self,
+        move: str = "katana_slash_combo",
+        *,
+        weapon_type: str = "katana",
+        grip_radius_m: float = 0.016,
+        duration: Optional[float] = None,
+        fps: int = 24,
+        two_hand_ik: Optional[bool] = None,
+        ulnar_deg: Optional[float] = None,
+    ) -> "Scene":
+        """Append a martial-arts glTF 2.0 AnimationClip (with 2-bone IK & radius-fitted fingers) in-place."""
+        from banana2mesh import combat as combat_mod, rig as rig_mod
+
+        if self._model.skeleton is None:
+            rig_mod.auto_rig_scene(self._model)
+        assert self._model.skeleton is not None
+        clip = combat_mod.build_combat_animation(
+            self._model.skeleton,
+            move=move,
+            weapon_type=weapon_type,
+            grip_radius_m=grip_radius_m,
+            duration=duration,
+            fps=fps,
+            two_hand_ik=two_hand_ik,
+            ulnar_deg=ulnar_deg,
+        )
+        self._model.animations.append(clip)
+        self.last_report = {"ok": True, "op": "combat:add_animation", "move": clip.name, "tracks": len(clip.tracks)}
+        return self
+
     def save(self, out_path: Path | str) -> Dict[str, Any]:
         """Save the full multi-part scene to ``.glb`` or ``.obj``."""
         report = save_mesh(self._model, out_path)

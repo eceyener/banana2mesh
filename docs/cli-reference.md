@@ -6,7 +6,7 @@ Every Banana2Mesh CLI command follows a strict **agent-first `--json` contract**
 
 Check installed version:
 ```bash
-banana2mesh --version   # banana2mesh 1.1.0
+banana2mesh --version   # banana2mesh 1.2.0
 ```
 
 ---
@@ -21,8 +21,9 @@ banana2mesh --version   # banana2mesh 1.1.0
 | `cad` | `$0` | Native C++20 procedural CAD primitives, 5-mode CSG booleans, deformers, QEF remesh |
 | `char` | `$0` | Native C++20 parametric character, `rig_profile`, transferred face normals, `SpatialBodyGrid` AutoFit |
 | `hybrid` | `$0` / API | Orthographic guide rendering, direct UV projection, and end-to-end guided painting/fusion |
-| `rig` | `$0` | 20-bone humanoid glTF 2.0 auto-rigging, DQS posing, looping animations & bone-socket prop attachment |
+| `rig` | `$0` | 40-bone articulated 5-finger glTF 2.0 auto-rigging, DQS posing, looping animations & palm-socket prop attachment |
 | `physics` | `$0` | C++20 XPBD cloth, cape, skirt & hair physics simulation with 17 posed body collision capsules |
+| `combat` | `$0` | Weapon PCA auto-grip, wrist-aligned palm sockets, analytic 2-bone Arm IK & 7 martial-arts glTF 2.0 combos |
 | `mesh` | `$0` | 19-subcommand CPU inspection, rendering, sculpting, retopo, UV, and texture toolkit |
 | `presets` | `$0` | List budget/quality presets (`draft`, `standard`, `ultra-4k`, `ultra-8k`) |
 | `auth` | `$0` | Manage API keys securely in the OS keyring (`set`, `status`, `delete`) |
@@ -196,7 +197,35 @@ See [Rigging, Prop Sockets & XPBD Physics](rig-and-physics.md) for full mathemat
 
 ---
 
-## 7. Mesh Toolkit (`banana2mesh mesh`)
+## 7. Weapon Auto-Grip, 2-Hand Arm IK & Martial-Arts Combat (`banana2mesh combat`, `$0`)
+
+```bash
+# List all 7 martial-arts combat moves and 8 weapon profiles
+banana2mesh combat moves --json
+banana2mesh combat weapons --json
+
+# Auto-align weapon into palm + embed glTF 2.0 combat animations (with 2-hand IK)
+banana2mesh combat equip valkyrie.glb katana_4k.glb \
+  --weapon-type katana \
+  --anim combat_idle_stance,katana_slash_combo,overhead_cleave,iaido_quickdraw \
+  -o valkyrie_combat.glb --json
+
+# Bake a static 2-hand IK hero stance with sub-mm off-hand hilt lock
+banana2mesh combat equip valkyrie.glb katana_4k.glb \
+  --weapon-type katana --pose combat_idle_stance --two-hand-ik \
+  -o valkyrie_chudan_2h.glb --json
+
+# Dual-wielding (katana in hand_r + reverse-grip dagger in hand_l)
+banana2mesh combat equip valkyrie.glb katana_4k.glb \
+  --weapon-type katana --offhand dagger.glb --offhand-type dagger_reverse \
+  --anim dual_blade_dance -o valkyrie_dual.glb --json
+```
+
+See [Weapon Auto-Grip & Combat System](combat-system.md) for full IK math, weapon profiles, and slash-trail sequence usage.
+
+---
+
+## 8. Mesh Toolkit (`banana2mesh mesh`)
 
 See [Mesh Toolkit Reference](mesh-toolkit.md) for all 19 subcommands (`inspect`, `render`, `probe`, `clean`, `smooth`, `sculpt`, `symmetry`, `clip`, `fill-holes`, `decimate`, `retopo`, `uv`, `transform`, `material`, `texture`, `split`, `merge`, `convert`, `pipeline`).
 

@@ -1,6 +1,6 @@
-# Banana2Mesh v1.1 Architecture & Studio Guide
+# Banana2Mesh v1.2 Architecture & Studio Guide
 
-**Banana2Mesh v1.1** is a **zero-GPU, zero-3D-neural-weights** hybrid 3D asset studio built on a standalone **C++20 native core** and a fluent **Python SDK + Agent-first CLI**. It combines exact procedural CAD/CSG modeling, parametric character anatomy & garment auto-fitting, 20-bone glTF 2.0 auto-rigging & Dual-Quaternion Skinning (DQS), C++20 XPBD cloth/hair physics, frontier 2D multimodal view synthesis (**Gemini Nano Banana 3**), pixel-locked hybrid UV painting/fusion, and a 19-command CPU mesh post-processing toolkit.
+**Banana2Mesh v1.2** is a **zero-GPU, zero-3D-neural-weights** hybrid 3D asset studio built on a standalone **C++20 native core** and a fluent **Python SDK + Agent-first CLI**. It combines exact procedural CAD/CSG modeling, parametric character anatomy & garment auto-fitting, 40-bone articulated 5-finger glTF 2.0 auto-rigging & Dual-Quaternion Skinning (DQS), C++20 XPBD cloth/hair physics, weapon auto-grip/wrist-alignment + analytic 2-bone Arm IK martial-arts combat choreography, frontier 2D multimodal view synthesis (**Gemini Nano Banana 3**), pixel-locked hybrid UV painting/fusion, and a 19-command CPU mesh post-processing toolkit.
 
 ---
 
@@ -10,11 +10,11 @@
 +-------------------------------------------------------------------------+
 | Layer 4: Agent-First CLI (`banana2mesh ... --json`) & Studio Sidecar UI |
 |   gen | gen-character | reconstruct | cad | char | hybrid | rig | physics|
-|   mesh | presets | auth | serve | build-cpp                              |
+|   combat | mesh | presets | auth | serve | build-cpp                     |
 +-------------------------------------------------------------------------+
 | Layer 3: Unified Python SDK (`import banana2mesh as b2m`)               |
 |   b2m.Mesh | b2m.Scene | b2m.Studio | cad | character | hybrid | rig    |
-|   b2m.physics (XPBD cloth & hair solvers + 6 material presets)          |
+|   b2m.physics (XPBD cloth & hair) | b2m.combat (2-hand IK & combos)     |
 +-------------------------------------------------------------------------+
 | Layer 2: Hybrid AI <-> CAD Bridge & 19-Command Mesh Post-Processing     |
 |   Ortho Clay/Normal/Depth/Mask Guides -> Pixel-Locked Nano Banana 3 ->  |
@@ -57,7 +57,8 @@ Every CLI subcommand (`gen`, `gen-character`, `reconstruct`, `cad`, `char`, `hyb
 | [Python SDK](python-sdk.md) | `b2m.Mesh`, `b2m.Scene`, `b2m.Studio`, chaining, lazy CAD CSG & AutoFit shortcuts |
 | [CAD & CSG Kernel](cad-kernel.md) | All primitives, sweeps, 5-mode CSG, 4 dihedral fillets, deformers, remeshing, C11 ABI |
 | [Parametric Character & AutoFit](parametric-character.md) | 9-slider `BodyParams`, presets, hair/outfits/wings, `rig_profile`, face normals, `SpatialBodyGrid` |
-| [Rigging, Prop Sockets & XPBD Physics](rig-and-physics.md) | **New in v1.1:** 20-bone glTF 2.0 skinning & animations, DQS posing, 6 hero poses, prop sockets, C++20 XPBD cloth & hair physics |
+| [Rigging, Prop Sockets & XPBD Physics](rig-and-physics.md) | 40-bone articulated 5-finger glTF 2.0 skinning & animations, DQS posing, 8 hand poses, prop sockets, C++20 XPBD cloth & hair physics |
+| [Weapon Auto-Grip & Combat System](combat-system.md) | **New in v1.2:** PCA weapon alignment, radius-fitted palm grip, wrist-aligned sockets, analytic 2-bone Arm IK, 7 martial-arts combos & slash trails |
 | [Hybrid Guide Workflow](hybrid-guide-workflow.md) | `render_ortho_guides`, `GuideCalibration`, Nano Banana 3 conditioning, `project` vs `fuse` |
 | [Mesh Post-Processing Toolkit](mesh-toolkit.md) | All 19 `banana2mesh mesh` subcommands & the Agent `Inspect → Render → Repair → Verify` loop |
 | [CLI Reference](cli-reference.md) | Complete CLI cheat sheet across all command groups + `--json` output contract |
@@ -71,4 +72,5 @@ All example scripts run immediately with zero paid API calls by default:
 - [`examples/01_cad_weapon_assembly.py`](../examples/01_cad_weapon_assembly.py) — Procedural fantasy/samurai sword with Bishop sweep blade, beveled guard, rolling-ball fillets, and engraved 3D text.
 - [`examples/02_parametric_character_studio.py`](../examples/02_parametric_character_studio.py) — Full parametric character (`BodyParams`, hair, auto-fitted armor, wings, `rig_profile`), clearance verification, turntable + 6-view orthographic guides.
 - [`examples/03_hybrid_guide_and_polish.py`](../examples/03_hybrid_guide_and_polish.py) — End-to-end Hybrid Guide → Nano Banana 3 (`--dry-run` default, `--live` for API) → Direct UV Projection → 100% All-Quad Retopo → Clean UV Unwrap → Game-Ready GLB.
-- [`examples/04_rig_and_cloth_physics.py`](../examples/04_rig_and_cloth_physics.py) — **New in v1.1:** Parametric Valkyrie + procedural CAD sword → 20-bone glTF 2.0 auto-rigging & animations (`idle_breathe`, `walk_cycle`) → `sword_ready` DQS pose → `hand_r` prop socket → C++20 XPBD wind cloth & hair simulation.
+- [`examples/04_rig_and_cloth_physics.py`](../examples/04_rig_and_cloth_physics.py) — Parametric Valkyrie + procedural CAD sword → 40-bone glTF 2.0 auto-rigging & animations (`idle_breathe`, `walk_cycle`) → `sword_ready` DQS pose → `hand_r` prop socket → C++20 XPBD wind cloth & hair simulation.
+- [`examples/05_combat_choreography.py`](../examples/05_combat_choreography.py) — **New in v1.2:** Sideways CAD katana PCA auto-reorientation → wrist-aligned palm grip & analytic 2-bone Arm IK (`< 0.5 mm` error) → 4 embedded martial-arts glTF 2.0 clips → live 2-hand IK + XPBD cloth/hair + glowing slash-trail render.

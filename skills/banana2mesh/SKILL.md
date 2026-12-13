@@ -1,15 +1,15 @@
 ---
 name: banana2mesh
-description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 20-bone glTF 2.0 auto-rigging & C++20 XPBD cloth/hair physics, or pixel-locked hybrid Nano Banana 3 guides with zero GPU using the banana2mesh v1.1 CLI and Python SDK.
+description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 40-bone articulated 5-finger glTF 2.0 auto-rigging, C++20 XPBD cloth/hair physics, weapon auto-grip / 2-hand Arm IK martial-arts combat animations, or pixel-locked hybrid Nano Banana 3 guides with zero GPU using the banana2mesh v1.2 CLI and Python SDK.
 ---
 
-# Banana2Mesh v1.1 Agent Skill
+# Banana2Mesh v1.2 Agent Skill
 
 Use `banana2mesh` to create, assemble, paint, inspect, sculpt, retopologize, and export watertight, UV-textured, tangent-space normal-mapped 3D assets on any CPU-only machine. All CLI commands support `--json` for deterministic machine parsing.
 
 ## 1. Check Authentication First (for Paid AI Generation)
 
-Procedural CAD (`cad`), parametric characters (`char`), glTF 2.0 rigging & prop sockets (`rig`), C++20 XPBD cloth/hair physics (`physics`), orthographic guides (`hybrid guides`), UV projection (`hybrid project`), offline Surface Nets (`reconstruct`), and all 19 `mesh` toolkit commands run at **$0 API cost** with no key required.
+Procedural CAD (`cad`), parametric characters (`char`), glTF 2.0 rigging & prop sockets (`rig`), C++20 XPBD cloth/hair physics (`physics`), weapon auto-grip & 2-hand Arm IK combat choreography (`combat`), orthographic guides (`hybrid guides`), UV projection (`hybrid project`), offline Surface Nets (`reconstruct`), and all 19 `mesh` toolkit commands run at **$0 API cost** with no key required.
 
 Before running paid AI generation (`gen`, `gen-character`, `hybrid paint` without `--dry-run`), check configured credentials:
 
@@ -186,7 +186,27 @@ banana2mesh physics simulate valkyrie.glb --rig-profile valkyrie_rig.json \
   -o valkyrie_sword_wind.glb --json
 ```
 
-## 10. Offline Surface Nets Reconstruction ($0)
+## 10. Weapon Auto-Grip, 2-Hand Arm IK & Martial-Arts Combat (`banana2mesh combat`, $0)
+
+Automatically orient any weapon via covariance-PCA, calibrate 10 articulated finger curls to the exact handle radius, align the blade along the wrist's ulnar strike line, lock the off-hand onto two-handed hilts via closed-form 2-bone Arm IK (`< 0.5 mm`), and embed 7 martial-arts glTF 2.0 combat animations (`combat_idle_stance`, `katana_slash_combo`, `iaido_quickdraw`, `overhead_cleave`, `valkyrie_thrust`, `guard_parry_riposte`, `dual_blade_dance`) across 8 weapon profiles (`katana`, `broadsword`, `greatsword`, `rapier`, `dagger`, `dagger_reverse`, `spear`, `axe`):
+
+```bash
+# List all 7 martial-arts combat moves and 8 weapon profiles
+banana2mesh combat moves --json
+banana2mesh combat weapons --json
+
+# Equip katana with wrist alignment + embed glTF 2.0 combat clips (2-hand IK)
+banana2mesh combat equip valkyrie.glb katana_4k.glb \
+  --weapon-type katana \
+  --anim combat_idle_stance,katana_slash_combo,overhead_cleave \
+  -o valkyrie_combat.glb --json
+
+# Bake static 2-hand IK stance or dual-wield with offhand weapon
+banana2mesh combat equip valkyrie.glb katana_4k.glb \
+  --weapon-type katana --pose combat_idle_stance --two-hand-ik -o valkyrie_chudan.glb --json
+```
+
+## 11. Offline Surface Nets Reconstruction ($0)
 
 ```bash
 banana2mesh reconstruct \
