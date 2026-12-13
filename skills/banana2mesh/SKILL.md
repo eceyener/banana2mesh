@@ -1,15 +1,15 @@
 ---
 name: banana2mesh
-description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, or pixel-locked hybrid Nano Banana 3 guides with zero GPU using the banana2mesh v1.0 CLI and Python SDK.
+description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 20-bone glTF 2.0 auto-rigging & C++20 XPBD cloth/hair physics, or pixel-locked hybrid Nano Banana 3 guides with zero GPU using the banana2mesh v1.1 CLI and Python SDK.
 ---
 
-# Banana2Mesh v1.0 Agent Skill
+# Banana2Mesh v1.1 Agent Skill
 
 Use `banana2mesh` to create, assemble, paint, inspect, sculpt, retopologize, and export watertight, UV-textured, tangent-space normal-mapped 3D assets on any CPU-only machine. All CLI commands support `--json` for deterministic machine parsing.
 
 ## 1. Check Authentication First (for Paid AI Generation)
 
-Procedural CAD (`cad`), parametric characters (`char`), orthographic guides (`hybrid guides`), UV projection (`hybrid project`), offline Surface Nets (`reconstruct`), and all 19 `mesh` toolkit commands run at **$0 API cost** with no key required.
+Procedural CAD (`cad`), parametric characters (`char`), glTF 2.0 rigging & prop sockets (`rig`), C++20 XPBD cloth/hair physics (`physics`), orthographic guides (`hybrid guides`), UV projection (`hybrid project`), offline Surface Nets (`reconstruct`), and all 19 `mesh` toolkit commands run at **$0 API cost** with no key required.
 
 Before running paid AI generation (`gen`, `gen-character`, `hybrid paint` without `--dry-run`), check configured credentials:
 
@@ -151,7 +151,43 @@ banana2mesh gen "damascus steel katana blade with hammered bronze dragon guard" 
   --out ./out_hybrid --dry-run --json
 ```
 
-## 8. Offline Surface Nets Reconstruction ($0)
+## 8. Humanoid glTF 2.0 Rigging, DQS Posing & Prop Sockets (`banana2mesh rig`, $0)
+
+Auto-rig any parametric or humanoid character `.glb` with a 20-bone glTF 2.0 skeleton (`JOINTS_0`/`WEIGHTS_0` + spec-compliant `skins` & looping `animations`), pose via Dual-Quaternion Skinning (DQS), and attach CAD weapons or gravity-aligned lanterns to bone sockets:
+
+```bash
+# List 6 hero poses (bind, hero_idle, sword_ready, lantern_hold, valkyrie_hover, dramatic_turn),
+# 3 looping animations (idle_breathe, hero_turn, walk_cycle), and 20 humanoid bones
+banana2mesh rig poses --json
+
+# Auto-rig + embed looping glTF 2.0 animations (optional --pose sword_ready to bake a static DQS pose)
+banana2mesh rig auto valkyrie.glb --rig-profile valkyrie_rig.json \
+  --anim idle_breathe,walk_cycle -o valkyrie_rigged.glb --json
+
+# Attach a weapon or hanging lantern to a bone socket (--pivot snaps grip; --hang keeps +Y gravity-aligned)
+banana2mesh rig attach valkyrie_rigged.glb sword.glb \
+  --bone hand_r --pose sword_ready --pivot 0,-0.11,0 --euler 78,0,12 -o valkyrie_sword.glb --json
+banana2mesh rig attach valkyrie_rigged.glb lantern.glb \
+  --bone hand_r --pose lantern_hold --pivot 0,0.22,0 --hang -o valkyrie_lantern.glb --json
+```
+
+## 9. C++20 XPBD Cloth & Hair Physics (`banana2mesh physics`, $0)
+
+Simulate wind-driven capes, pleated skirts, ribbons, and stylized hair around 17 posed tapered body collision capsules with bind-space anatomical pinning (scalp/bangs, cape collar, bodice) and zero UV-seam tearing:
+
+```bash
+# List all 6 material presets (silk_cape, heavy_cloak, pleated_skirt, anime_hair, ribbon, leather_strap)
+banana2mesh physics presets --json
+
+# Pose via DQS + run XPBD wind simulation + optional prop attachment in one command
+banana2mesh physics simulate valkyrie.glb --rig-profile valkyrie_rig.json \
+  --pose sword_ready --wind 3.4,0.35,-1.1 --steps 75 \
+  --hair-preset anime_hair --cloth-preset silk_cape --skirt-preset pleated_skirt \
+  --prop sword.glb --prop-bone hand_r --prop-pivot 0,-0.11,0 --prop-euler 78,0,12 \
+  -o valkyrie_sword_wind.glb --json
+```
+
+## 10. Offline Surface Nets Reconstruction ($0)
 
 ```bash
 banana2mesh reconstruct \
@@ -159,7 +195,7 @@ banana2mesh reconstruct \
   --out ./output/recarved --grid 256 --depth-carve 0.35 --tex-size 2048 --json
 ```
 
-## 9. Agent-First 3D Mesh Post-Processing (`banana2mesh mesh`, 19 Subcommands, $0)
+## 11. Agent-First 3D Mesh Post-Processing (`banana2mesh mesh`, 19 Subcommands, $0)
 
 **Recommended Agent Loop (`Inspect → Render(--annotate) → Repair → Retopo/UV → Verify`):**
 
@@ -202,7 +238,7 @@ banana2mesh mesh merge base=parts/base.glb hair=parts/hair.glb outfit=parts/outf
 banana2mesh mesh convert final.glb -o final.obj --json
 ```
 
-## 10. Unified Fluent Python SDK (`import banana2mesh as b2m`)
+## 12. Unified Fluent Python SDK (`import banana2mesh as b2m`)
 
 For complex multi-part CAD assemblies, custom sweeps, parametric characters, or scripted pipelines, prefer the Python SDK directly:
 
@@ -235,7 +271,7 @@ studio = b2m.Studio(provider="gemini", preset="standard")
 plan = studio.paint_mesh(scene, "ivory silk and rose-gold plate armor", "./out", mode="project", dry_run=True)
 ```
 
-## 11. Launch the 3D Studio UI
+## 13. Launch the 3D Studio UI
 
 Run the local web UI (`http://127.0.0.1:8765`) or open the Antigravity sidecar (`[Banana2Mesh Studio](sidecar://banana2mesh/banana2mesh_studio/ui.html)`):
 

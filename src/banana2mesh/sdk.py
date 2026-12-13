@@ -1013,6 +1013,127 @@ class Scene:
         self.last_report = report
         return report
 
+    def auto_rig(
+        self,
+        rig_profile: Optional[Dict[str, Any]] = None,
+        *,
+        smooth_iters: int = 6,
+    ) -> "Scene":
+        """Compute 20-bone humanoid glTF 2.0 skeleton & smooth 4-influence skinning weights in-place."""
+        from banana2mesh import rig as rig_mod
+
+        self._model = rig_mod.auto_rig_scene(self._model, rig_profile=rig_profile, smooth_iters=smooth_iters)
+        self.last_report = {
+            "ok": True,
+            "op": "rig:auto",
+            "joints": len(self._model.skeleton.joints) if self._model.skeleton else 0,
+        }
+        return self
+
+    def pose(
+        self,
+        pose: Union[str, Dict[str, Tuple[float, float, float]]] = "hero_idle",
+        *,
+        use_dqs: bool = True,
+        root_offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    ) -> "Scene":
+        """Return a new posed Scene deformed via Dual-Quaternion or Linear Blend Skinning."""
+        from banana2mesh import rig as rig_mod
+
+        posed = rig_mod.pose_scene(self._model, pose=pose, use_dqs=use_dqs, root_offset=root_offset)
+        return Scene(posed)
+
+    def add_animation(
+        self,
+        clip_name: str = "idle_breathe",
+        *,
+        duration: float = 3.0,
+        fps: int = 24,
+    ) -> "Scene":
+        """Append a looping procedural glTF 2.0 AnimationClip (`idle_breathe`, `hero_turn`, `walk_cycle`)."""
+        from banana2mesh import rig as rig_mod
+
+        if self._model.skeleton is None:
+            rig_mod.auto_rig_scene(self._model)
+        assert self._model.skeleton is not None
+        clip = rig_mod.build_animation_clip(self._model.skeleton, clip_name, duration=duration, fps=fps)
+        self._model.animations.append(clip)
+        self.last_report = {"ok": True, "op": "rig:add_animation", "clip": clip.name, "tracks": len(clip.tracks)}
+        return self
+
+    def attach_prop(
+        self,
+        prop: Union["Mesh", "Scene", SceneModel, Path, str],
+        *,
+        bone_name: str = "hand_r",
+        pose: Optional[Union[str, Dict[str, Tuple[float, float, float]]]] = None,
+        local_offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+        local_euler_deg: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+        scale: float = 1.0,
+        part_prefix: str = "prop_",
+        prop_pivot: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+        world_up_align: bool = False,
+    ) -> "Scene":
+        """Attach a weapon/lantern/CAD prop directly to a bone socket in the posed or bind frame."""
+        from banana2mesh import rig as rig_mod
+
+        if isinstance(prop, Mesh):
+            prop_model = prop.to_scene().model
+        elif isinstance(prop, Scene):
+            prop_model = prop.model
+        elif isinstance(prop, (str, Path)):
+            prop_model = load_mesh(prop)
+        else:
+            prop_model = prop
+        self._model = rig_mod.attach_prop_to_bone(
+            self._model,
+            prop_model,
+            bone_name=bone_name,
+            pose=pose,
+            local_offset=local_offset,
+            local_euler_deg=local_euler_deg,
+            scale=scale,
+            part_prefix=part_prefix,
+            prop_pivot=prop_pivot,
+            world_up_align=world_up_align,
+        )
+        self.last_report = {"ok": True, "op": "rig:attach_prop", "bone": bone_name}
+        return self
+
+    def simulate_physics(
+        self,
+        *,
+        rig_profile: Optional[Dict[str, Any]] = None,
+        pose: Optional[Union[str, Dict[str, Tuple[float, float, float]]]] = None,
+        wind: Tuple[float, float, float] = (2.8, 0.3, 0.8),
+        steps: int = 75,
+        dt: float = 1.0 / 60.0,
+        hair_preset: str = "anime_hair",
+        cloth_preset: str = "silk_cape",
+        skirt_preset: str = "pleated_skirt",
+        use_dqs: bool = True,
+        sim_parts: Sequence[str] = ("hair", "outfit"),
+    ) -> "Scene":
+        """Return a new Scene with C++20 XPBD cloth & hair physics settled around posed body capsules."""
+        from banana2mesh import physics as phys_mod
+
+        draped, metrics = phys_mod.simulate_scene_physics(
+            self._model,
+            rig_profile=rig_profile,
+            pose=pose,
+            wind=wind,
+            steps=steps,
+            dt=dt,
+            hair_preset=hair_preset,
+            cloth_preset=cloth_preset,
+            skirt_preset=skirt_preset,
+            use_dqs=use_dqs,
+            sim_parts=sim_parts,
+        )
+        out = Scene(draped)
+        out.last_report = metrics
+        return out
+
     def save(self, out_path: Path | str) -> Dict[str, Any]:
         """Save the full multi-part scene to ``.glb`` or ``.obj``."""
         report = save_mesh(self._model, out_path)

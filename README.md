@@ -1,6 +1,6 @@
-# Banana2Mesh v1.0 — Use Gemini Nano Banana to Create 3D Assets
+# Banana2Mesh v1.1 — Use Gemini Nano Banana to Create 3D Assets
 
-**No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core** (Surface Nets + Procedural CAD/CSG + Parametric Character & Garment AutoFit), **Gemini Nano Banana 3** multi-view synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
+**No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped, rigged & cloth-simulated** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core** (Surface Nets + Procedural CAD/CSG + Parametric Character & AutoFit + glTF 2.0 Skinning & XPBD Cloth/Hair Physics), **Gemini Nano Banana 3** multi-view synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
 
 <p align="center">
   <img src="assets/showcase_turntable.gif" alt="Banana2Mesh v1.0 — 360° PBR & Clay Normal-Relief Showcase (No GPU, No 3D AI Model)" width="100%" />
@@ -56,10 +56,40 @@ guides = scene.render_guides("output/guides", layout="6view", tile_res=512)
 plan = scene.paint_with_ai("ivory and rose-gold valkyrie plate", "output/valkyrie_pbr", mode="project", dry_run=True)
 ```
 
-> **Documentation & Runnable Examples:** Browse the full [v1.0 Documentation](docs/index.md) ([Python SDK](docs/python-sdk.md), [CAD Kernel](docs/cad-kernel.md), [Parametric Character](docs/parametric-character.md), [Hybrid Workflow](docs/hybrid-guide-workflow.md), [Mesh Toolkit](docs/mesh-toolkit.md), [CLI Reference](docs/cli-reference.md)) and run the zero-cost scripts in [`examples/`](examples/):
+> **Documentation & Runnable Examples:** Browse the full [v1.1 Documentation](docs/index.md) ([Python SDK](docs/python-sdk.md), [CAD Kernel](docs/cad-kernel.md), [Parametric Character](docs/parametric-character.md), [Rigging & XPBD Physics](docs/rig-and-physics.md), [Hybrid Workflow](docs/hybrid-guide-workflow.md), [Mesh Toolkit](docs/mesh-toolkit.md), [CLI Reference](docs/cli-reference.md)) and run the zero-cost scripts in [`examples/`](examples/):
 > - [`examples/01_cad_weapon_assembly.py`](examples/01_cad_weapon_assembly.py)
 > - [`examples/02_parametric_character_studio.py`](examples/02_parametric_character_studio.py)
 > - [`examples/03_hybrid_guide_and_polish.py`](examples/03_hybrid_guide_and_polish.py)
+> - [`examples/04_rig_and_cloth_physics.py`](examples/04_rig_and_cloth_physics.py)
+
+---
+
+## New in v1.1: glTF 2.0 Rigging, Prop Sockets & C++20 XPBD Cloth/Hair Physics
+
+Bring any parametric or Hybrid 4K character to life at **`$0` on CPU** with automatic 20-bone **glTF 2.0 skinning & animations**, **Dual-Quaternion Skinning (DQS)** hero posing, **bone-socket prop attachment**, and a zero-dependency **C++20 XPBD cloth & hair physics solver** with 17 posed body collision capsules:
+
+<p align="center">
+  <img src="assets/physics_wind_showcase.gif" alt="Banana2Mesh v1.1 — C++20 XPBD Wind Cloth & Hair Physics Showcase" width="100%" />
+</p>
+
+| `sword_ready` DQS Pose + `hand_r` Sword Socket + XPBD Wind (`$0`) | `lantern_hold` DQS Pose + Gravity-Aligned `--hang` Lantern Socket (`$0`) |
+| :---: | :---: |
+| ![Rig & Physics Sword Showcase](assets/rig_physics_sword_preview.png) | ![Rig & Physics Lantern Showcase](assets/rig_physics_lantern_preview.png) |
+
+- **20-Bone glTF 2.0 Auto-Rigging & Looping Animations (`b2m.rig` / `banana2mesh rig auto`)**: Computes UV-seam-welded 4-influence skinning weights (`JOINTS_0` / `WEIGHTS_0`) in C++20 and exports spec-compliant glTF 2.0 `skins` + looping `animations` (`idle_breathe`, `hero_turn`, `walk_cycle`) ready for Blender, Unity, Godot, and Three.js.
+- **Dual-Quaternion Skinning (DQS) & 6 Hero Poses**: Deforms joints cleanly without LBS candy-wrapper collapse across `bind`, `hero_idle`, `sword_ready`, `lantern_hold`, `valkyrie_hover`, and `dramatic_turn` (or any custom joint Euler dict), while preserving transferred smooth-ellipsoid face normals on `head`.
+- **Bone-Socket Prop Attachment (`attach_prop_to_bone` / `banana2mesh rig attach`)**: Snap any CAD weapon or `.glb` prop to `hand_r`, `hand_l`, or any humanoid bone with exact `prop_pivot` grip alignment and optional `world_up_align=True` (`--hang`) for gravity-aligned lanterns; bind-pose attachments automatically inherit 100% rigid skinning weights.
+- **C++20 XPBD Cloth & Hair Physics (`b2m.physics` / `banana2mesh physics simulate`)**: Extended Position Based Dynamics with UV-seam canonical welding, stretch/bend/geodesic-LRA tether constraints, turbulent aerodynamic wind, anatomical bind-space pinning (scalp/bangs, cape collar, bodice), 17 posed tapered body collision capsules, and 6 material presets (`silk_cape`, `heavy_cloak`, `pleated_skirt`, `anime_hair`, `ribbon`, `leather_strap`). → [Rigging & XPBD Physics Guide](docs/rig-and-physics.md)
+
+```bash
+# Auto-rig with looping glTF 2.0 animations ($0)
+uv run banana2mesh rig auto valkyrie.glb --anim idle_breathe,walk_cycle -o valkyrie_rigged.glb --json
+
+# Pose into sword_ready + run C++20 XPBD wind cloth/hair simulation + attach CAD sword ($0)
+uv run banana2mesh physics simulate valkyrie.glb --pose sword_ready --wind 3.4,0.35,-1.1 --steps 75 \
+  --prop cad_sword.glb --prop-bone hand_r --prop-pivot 0,-0.11,0 --prop-euler 78,0,12 \
+  -o valkyrie_sword_wind.glb --json
+```
 
 ---
 

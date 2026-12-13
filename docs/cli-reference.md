@@ -6,7 +6,7 @@ Every Banana2Mesh CLI command follows a strict **agent-first `--json` contract**
 
 Check installed version:
 ```bash
-banana2mesh --version   # banana2mesh 1.0.0
+banana2mesh --version   # banana2mesh 1.1.0
 ```
 
 ---
@@ -21,6 +21,8 @@ banana2mesh --version   # banana2mesh 1.0.0
 | `cad` | `$0` | Native C++20 procedural CAD primitives, 5-mode CSG booleans, deformers, QEF remesh |
 | `char` | `$0` | Native C++20 parametric character, `rig_profile`, transferred face normals, `SpatialBodyGrid` AutoFit |
 | `hybrid` | `$0` / API | Orthographic guide rendering, direct UV projection, and end-to-end guided painting/fusion |
+| `rig` | `$0` | 20-bone humanoid glTF 2.0 auto-rigging, DQS posing, looping animations & bone-socket prop attachment |
+| `physics` | `$0` | C++20 XPBD cloth, cape, skirt & hair physics simulation with 17 posed body collision capsules |
 | `mesh` | `$0` | 19-subcommand CPU inspection, rendering, sculpting, retopo, UV, and texture toolkit |
 | `presets` | `$0` | List budget/quality presets (`draft`, `standard`, `ultra-4k`, `ultra-8k`) |
 | `auth` | `$0` | Manage API keys securely in the OS keyring (`set`, `status`, `delete`) |
@@ -138,13 +140,70 @@ banana2mesh hybrid character \
 
 ---
 
-## 5. Mesh Toolkit (`banana2mesh mesh`)
+## 5. Humanoid Rigging, Posing & Prop Sockets (`banana2mesh rig`, `$0`)
+
+```bash
+# List built-in hero poses (6), procedural animation clips (3), and 20 humanoid bones
+banana2mesh rig poses --json
+
+# Auto-rig a character .glb with 20-bone glTF 2.0 skinning weights + looping animations
+banana2mesh rig auto valkyrie.glb \
+  --rig-profile valkyrie_rig.json \
+  --smooth-iters 6 \
+  --anim idle_breathe,walk_cycle \
+  -o valkyrie_rigged.glb --json
+
+# Auto-rig and bake a static Dual-Quaternion Skinning pose (pass --lbs for Linear Blend Skinning)
+banana2mesh rig auto valkyrie.glb \
+  --rig-profile valkyrie_rig.json \
+  --pose sword_ready \
+  -o valkyrie_posed.glb --json
+
+# Attach a weapon/prop to a bone socket with prop-local grip pivot (add --hang for gravity-aligned lanterns)
+banana2mesh rig attach valkyrie_rigged.glb cad_sword.glb \
+  --bone hand_r --pose sword_ready \
+  --pivot 0,-0.11,0 --euler 78,0,12 --offset 0,0,0 --scale 1.0 \
+  -o valkyrie_with_sword.glb --json
+
+banana2mesh rig attach valkyrie_rigged.glb lantern.glb \
+  --bone hand_r --pose lantern_hold \
+  --pivot 0,0.22,0 --hang \
+  -o valkyrie_with_lantern.glb --json
+```
+
+---
+
+## 6. C++20 XPBD Cloth & Hair Physics (`banana2mesh physics`, `$0`)
+
+```bash
+# List all 6 XPBD cloth & hair material presets (silk_cape, heavy_cloak, pleated_skirt, anime_hair, ribbon, leather_strap)
+banana2mesh physics presets --json
+
+# Pose via DQS, simulate wind-driven cloth & hair with 17 body collision capsules, and optionally attach a prop
+banana2mesh physics simulate valkyrie.glb \
+  --rig-profile valkyrie_rig.json \
+  --pose sword_ready \
+  --wind 3.4,0.35,-1.1 \
+  --steps 75 \
+  --hair-preset anime_hair \
+  --cloth-preset silk_cape \
+  --skirt-preset pleated_skirt \
+  --parts hair,outfit \
+  --prop cad_sword.glb --prop-bone hand_r --prop-pivot 0,-0.11,0 --prop-euler 78,0,12 \
+  -o valkyrie_sword_wind.glb --json
+```
+
+See [Rigging, Prop Sockets & XPBD Physics](rig-and-physics.md) for full mathematical and SDK details.
+
+---
+
+## 7. Mesh Toolkit (`banana2mesh mesh`)
 
 See [Mesh Toolkit Reference](mesh-toolkit.md) for all 19 subcommands (`inspect`, `render`, `probe`, `clean`, `smooth`, `sculpt`, `symmetry`, `clip`, `fill-holes`, `decimate`, `retopo`, `uv`, `transform`, `material`, `texture`, `split`, `merge`, `convert`, `pipeline`).
 
 ---
 
-## 6. Presets, Auth, Studio UI & Native Build
+## 8. Presets, Auth, Studio UI & Native Build
 
 ```bash
 banana2mesh presets --json

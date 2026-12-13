@@ -222,10 +222,11 @@ def _build_native_core(
     kind: str,
     exe: str,
 ) -> Optional[Dict[str, Any]]:
-    """Compile the unified zero-dep C++20 shared library (CAD/CSG + Parametric Character/AutoFit)."""
+    """Compile the unified zero-dep C++20 shared library (CAD/CSG + Parametric Character/AutoFit + Physics)."""
     cad_dir = root / "cpp" / "core" / "cad"
     char_dir = root / "cpp" / "core" / "character"
-    if not cad_dir.is_dir() and not char_dir.is_dir():
+    phys_dir = root / "cpp" / "core" / "physics"
+    if not cad_dir.is_dir() and not char_dir.is_dir() and not phys_dir.is_dir():
         return None
 
     sources: List[str] = []
@@ -242,6 +243,12 @@ def _build_native_core(
             if p.is_file():
                 sources.append(str(p))
         includes.extend(["-I", str(char_dir)])
+    if phys_dir.is_dir():
+        for name in ("b2m_physics.cpp", "b2m_physics_capi.cpp"):
+            p = phys_dir / name
+            if p.is_file():
+                sources.append(str(p))
+        includes.extend(["-I", str(phys_dir)])
     if not sources:
         return None
 

@@ -106,6 +106,87 @@ class MaterialData:
 
 
 @dataclass
+class JointDef:
+    """Single joint in a glTF 2.0 skin skeleton hierarchy."""
+
+    name: str
+    parent: int
+    translation: Tuple[float, float, float]
+    rotation: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
+    world_head: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    world_tail: Tuple[float, float, float] = (0.0, 0.1, 0.0)
+    radius: float = 0.05
+    group_id: int = 0
+
+    def clone(self) -> "JointDef":
+        return JointDef(
+            name=str(self.name),
+            parent=int(self.parent),
+            translation=tuple(float(x) for x in self.translation),  # type: ignore[arg-type]
+            rotation=tuple(float(x) for x in self.rotation),        # type: ignore[arg-type]
+            world_head=tuple(float(x) for x in self.world_head),    # type: ignore[arg-type]
+            world_tail=tuple(float(x) for x in self.world_tail),    # type: ignore[arg-type]
+            radius=float(self.radius),
+            group_id=int(self.group_id),
+        )
+
+
+@dataclass
+class SkeletonData:
+    """glTF 2.0 skin skeleton with row-major (J, 4, 4) inverse bind matrices."""
+
+    name: str
+    joints: List[JointDef]
+    inverse_bind_matrices: np.ndarray  # (J, 4, 4) float32, row-major math convention
+
+    def joint_index(self, name: str) -> int:
+        for i, j in enumerate(self.joints):
+            if j.name == name:
+                return i
+        avail = ", ".join(j.name for j in self.joints)
+        raise KeyError(f"Unknown joint '{name}'. Available: {avail}")
+
+    def clone(self) -> "SkeletonData":
+        return SkeletonData(
+            name=str(self.name),
+            joints=[j.clone() for j in self.joints],
+            inverse_bind_matrices=np.asarray(self.inverse_bind_matrices, dtype=np.float32).copy(),
+        )
+
+
+@dataclass
+class AnimationTrack:
+    """Single joint channel keyframe track (rotation VEC4 xyzw or translation VEC3)."""
+
+    joint_index: int
+    path: str
+    times: np.ndarray   # (K,) float32
+    values: np.ndarray  # (K, 4) or (K, 3) float32
+
+    def clone(self) -> "AnimationTrack":
+        return AnimationTrack(
+            joint_index=int(self.joint_index),
+            path=str(self.path),
+            times=np.asarray(self.times, dtype=np.float32).copy(),
+            values=np.asarray(self.values, dtype=np.float32).copy(),
+        )
+
+
+@dataclass
+class AnimationClip:
+    """Named glTF 2.0 skeletal animation clip."""
+
+    name: str
+    tracks: List[AnimationTrack]
+
+    def clone(self) -> "AnimationClip":
+        return AnimationClip(
+            name=str(self.name),
+            tracks=[t.clone() for t in self.tracks],
+        )
+
+
+@dataclass
 class MeshPart:
     """Single named mesh primitive with geometry attributes and PBR material."""
 
@@ -116,6 +197,8 @@ class MeshPart:
     UV: Optional[np.ndarray] = None      # (N, 2) float32
     TAN: Optional[np.ndarray] = None     # (N, 4) float32
     COL: Optional[np.ndarray] = None     # (N, 3) or (N, 4) float32 in [0, 1]
+    JOINTS: Optional[np.ndarray] = None  # (N, 4) uint16
+    WEIGHTS: Optional[np.ndarray] = None # (N, 4) float32
     material: MaterialData = field(default_factory=MaterialData)
 
     def ensure_normals(self) -> np.ndarray:
@@ -133,6 +216,8 @@ class MeshPart:
             UV=None if self.UV is None else self.UV.copy(),
             TAN=None if self.TAN is None else self.TAN.copy(),
             COL=None if self.COL is None else self.COL.copy(),
+            JOINTS=None if self.JOINTS is None else self.JOINTS.copy(),
+            WEIGHTS=None if self.WEIGHTS is None else self.WEIGHTS.copy(),
             material=self.material.clone(),
         )
 
@@ -143,6 +228,16 @@ class SceneModel:
 
     parts: List[MeshPart]
     source_path: Optional[Path] = None
+    skeleton: Optional[SkeletonData] = None
+    animations: List[AnimationClip] = field(default_factory=list)
+
+    def clone(self) -> "SceneModel":
+        return SceneModel(
+            parts=[p.clone() for p in self.parts],
+            source_path=self.source_path,
+            skeleton=None if self.skeleton is None else self.skeleton.clone(),
+            animations=[a.clone() for a in self.animations],
+        )
 
     def bbox(self) -> Tuple[np.ndarray, np.ndarray]:
         non_empty = [p.V for p in self.parts if len(p.V) > 0]
@@ -256,6 +351,39 @@ def recompute_normals_and_tangents(
         tan_out[:, :3] = t_ortho.astype(np.float32)
         tan_out[:, 3] = w.astype(np.float32)
         part.TAN = tan_out
+
+
+def _mat3_to_quat_xyzw(R: np.ndarray) -> Tuple[float, float, float, float]:
+    """Convert a 3x3 rotation matrix to a unit quaternion (x, y, z, w)."""
+    tr = float(R[0, 0] + R[1, 1] + R[2, 2])
+    if tr > 0.0:
+        s = float(np.sqrt(tr + 1.0) * 2.0)
+        w = 0.25 * s
+        x = (float(R[2, 1]) - float(R[1, 2])) / s
+        y = (float(R[0, 2]) - float(R[2, 0])) / s
+        z = (float(R[1, 0]) - float(R[0, 1])) / s
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        s = float(np.sqrt(max(1.0 + R[0, 0] - R[1, 1] - R[2, 2], 1e-12)) * 2.0)
+        w = (float(R[2, 1]) - float(R[1, 2])) / s
+        x = 0.25 * s
+        y = (float(R[0, 1]) + float(R[1, 0])) / s
+        z = (float(R[0, 2]) + float(R[2, 0])) / s
+    elif R[1, 1] > R[2, 2]:
+        s = float(np.sqrt(max(1.0 + R[1, 1] - R[0, 0] - R[2, 2], 1e-12)) * 2.0)
+        w = (float(R[0, 2]) - float(R[2, 0])) / s
+        x = (float(R[0, 1]) + float(R[1, 0])) / s
+        y = 0.25 * s
+        z = (float(R[1, 2]) + float(R[2, 1])) / s
+    else:
+        s = float(np.sqrt(max(1.0 + R[2, 2] - R[0, 0] - R[1, 1], 1e-12)) * 2.0)
+        w = (float(R[1, 0]) - float(R[0, 1])) / s
+        x = (float(R[0, 2]) + float(R[2, 0])) / s
+        y = (float(R[1, 2]) + float(R[2, 1])) / s
+        z = 0.25 * s
+    norm = float(np.sqrt(x * x + y * y + z * z + w * w))
+    if norm < 1e-12:
+        return (0.0, 0.0, 0.0, 1.0)
+    return (x / norm, y / norm, z / norm, w / norm)
 
 
 def _node_local_matrix(node: Dict[str, Any]) -> np.ndarray:
@@ -389,10 +517,10 @@ def load_glb(path: Path | str) -> SceneModel:
             )
         )
 
-    # Walk scene graph to collect (node_name, mesh_idx, world_matrix)
+    # Walk scene graph to collect (node_name, mesh_idx, world_matrix, has_skin)
     nodes = gltf.get("nodes") or []
     meshes = gltf.get("meshes") or []
-    mesh_instances: List[Tuple[str, int, np.ndarray]] = []
+    mesh_instances: List[Tuple[str, int, np.ndarray, bool]] = []
 
     if nodes:
         scenes = gltf.get("scenes") or []
@@ -405,7 +533,8 @@ def load_glb(path: Path | str) -> SceneModel:
             if "mesh" in nd:
                 mi = int(nd["mesh"])
                 mname = str(nd.get("name") or meshes[mi].get("name") or f"part_{len(mesh_instances)}")
-                mesh_instances.append((mname, mi, wm))
+                has_skin = "skin" in nd
+                mesh_instances.append((mname, mi, wm, has_skin))
             for ch in nd.get("children") or []:
                 visit(int(ch), wm)
 
@@ -413,14 +542,16 @@ def load_glb(path: Path | str) -> SceneModel:
             visit(int(rn), np.eye(4, dtype=np.float64))
     else:
         for mi, m in enumerate(meshes):
-            mesh_instances.append((str(m.get("name") or f"part_{mi}"), mi, np.eye(4, dtype=np.float64)))
+            mesh_instances.append((str(m.get("name") or f"part_{mi}"), mi, np.eye(4, dtype=np.float64), False))
 
     parts: List[MeshPart] = []
-    for node_name, mesh_idx, wm in mesh_instances:
+    for node_name, mesh_idx, wm, has_skin in mesh_instances:
         mesh_obj = meshes[mesh_idx]
         prims = mesh_obj.get("primitives") or []
-        is_identity = bool(np.allclose(wm, np.eye(4), atol=1e-7))
-        rot3 = wm[:3, :3]
+        # For skinned meshes, keep bind-space vertices untouched (per glTF 2.0 spec)
+        eff_wm = np.eye(4, dtype=np.float64) if has_skin else wm
+        is_identity = bool(np.allclose(eff_wm, np.eye(4), atol=1e-7))
+        rot3 = eff_wm[:3, :3]
         inv_t = np.linalg.inv(rot3).T if not is_identity else np.eye(3)
 
         for p_idx, prim in enumerate(prims):
@@ -451,10 +582,20 @@ def load_glb(path: Path | str) -> SceneModel:
                 if c.max(initial=0.0) > 1.5:
                     c = c / 255.0
                 COL = c[:, :3] if c.ndim == 2 and c.shape[1] >= 3 else c
+            JOINTS = (
+                _read_accessor(gltf, bin_bytes, int(attrs["JOINTS_0"])).astype(np.uint16).reshape(-1, 4)
+                if "JOINTS_0" in attrs
+                else None
+            )
+            WEIGHTS = (
+                _read_accessor(gltf, bin_bytes, int(attrs["WEIGHTS_0"])).astype(np.float32).reshape(-1, 4)
+                if "WEIGHTS_0" in attrs
+                else None
+            )
 
             if not is_identity:
                 Vh = np.hstack([V.astype(np.float64), np.ones((len(V), 1), dtype=np.float64)])
-                V = (Vh @ wm.T)[:, :3].astype(np.float32)
+                V = (Vh @ eff_wm.T)[:, :3].astype(np.float32)
                 if N is not None:
                     Nt = N.astype(np.float64) @ inv_t.T
                     Nt /= np.maximum(np.linalg.norm(Nt, axis=1, keepdims=True), 1e-12)
@@ -470,9 +611,153 @@ def load_glb(path: Path | str) -> SceneModel:
                 else MaterialData(name=f"{node_name}_mat")
             )
             pname = node_name if len(prims) == 1 else f"{node_name}_{p_idx}"
-            parts.append(MeshPart(name=pname, V=V, F=F, N=N, UV=UV, TAN=TAN, COL=COL, material=mat))
+            parts.append(
+                MeshPart(
+                    name=pname,
+                    V=V,
+                    F=F,
+                    N=N,
+                    UV=UV,
+                    TAN=TAN,
+                    COL=COL,
+                    JOINTS=JOINTS,
+                    WEIGHTS=WEIGHTS,
+                    material=mat,
+                )
+            )
 
-    return SceneModel(parts=parts, source_path=p)
+    # Parse skin[0] skeleton if present
+    skeleton: Optional[SkeletonData] = None
+    node_to_joint: Dict[int, int] = {}
+    skins = gltf.get("skins") or []
+    if skins and nodes:
+        skin0 = skins[0]
+        joint_nodes: List[int] = [int(i) for i in (skin0.get("joints") or [])]
+        if joint_nodes:
+            node_to_joint = {nidx: j for j, nidx in enumerate(joint_nodes)}
+            parent_node_map: Dict[int, int] = {}
+            for p_idx_n, nd in enumerate(nodes):
+                for ch in nd.get("children") or []:
+                    parent_node_map[int(ch)] = p_idx_n
+
+            # Compute world bind matrices for every joint node via cached recursion
+            world_cache: Dict[int, np.ndarray] = {}
+
+            def _node_world(nidx: int) -> np.ndarray:
+                if nidx in world_cache:
+                    return world_cache[nidx]
+                local_m = _node_local_matrix(nodes[nidx])
+                pn = parent_node_map.get(nidx, -1)
+                wm_n = (_node_world(pn) @ local_m) if pn >= 0 else local_m
+                world_cache[nidx] = wm_n
+                return wm_n
+
+            joint_worlds = [_node_world(nidx) for nidx in joint_nodes]
+
+            if "inverseBindMatrices" in skin0:
+                raw_ibm = _read_accessor(gltf, bin_bytes, int(skin0["inverseBindMatrices"])).astype(np.float32)
+                # glTF MAT4 is column-major -> transpose each 4x4 into row-major math convention
+                ibm = np.transpose(raw_ibm.reshape(len(joint_nodes), 4, 4), (0, 2, 1)).copy()
+            else:
+                ibm = np.stack([np.linalg.inv(w).astype(np.float32) for w in joint_worlds], axis=0)
+
+            # Build children list in joint-index space for default tail inference
+            joint_children: List[List[int]] = [[] for _ in range(len(joint_nodes))]
+            joint_parents: List[int] = []
+            for j, nidx in enumerate(joint_nodes):
+                pn = parent_node_map.get(nidx, -1)
+                pj = node_to_joint.get(pn, -1)
+                joint_parents.append(pj)
+                if pj >= 0:
+                    joint_children[pj].append(j)
+
+            joint_defs: List[JointDef] = []
+            for j, nidx in enumerate(joint_nodes):
+                nd = nodes[nidx]
+                if "translation" in nd:
+                    tr = tuple(float(x) for x in nd["translation"][:3])
+                elif "matrix" in nd:
+                    lm = _node_local_matrix(nd)
+                    tr = (float(lm[0, 3]), float(lm[1, 3]), float(lm[2, 3]))
+                else:
+                    tr = (0.0, 0.0, 0.0)
+
+                if "rotation" in nd:
+                    rot = tuple(float(x) for x in nd["rotation"][:4])
+                elif "matrix" in nd:
+                    lm = _node_local_matrix(nd)
+                    rot = _mat3_to_quat_xyzw(lm[:3, :3])
+                else:
+                    rot = (0.0, 0.0, 0.0, 1.0)
+
+                wh = tuple(float(x) for x in joint_worlds[j][:3, 3])
+                extras = nd.get("extras") or {}
+                if isinstance(extras, dict) and "b2m_tail" in extras and len(extras["b2m_tail"]) >= 3:
+                    wt = tuple(float(x) for x in extras["b2m_tail"][:3])
+                elif joint_children[j]:
+                    c_heads = np.mean([joint_worlds[cj][:3, 3] for cj in joint_children[j]], axis=0)
+                    if float(np.linalg.norm(c_heads - joint_worlds[j][:3, 3])) > 1e-4:
+                        wt = (float(c_heads[0]), float(c_heads[1]), float(c_heads[2]))
+                    else:
+                        wt = (wh[0], wh[1] + 0.1, wh[2])
+                else:
+                    wt = (wh[0], wh[1] + 0.1, wh[2])
+
+                radius = float(extras.get("b2m_radius", 0.05)) if isinstance(extras, dict) else 0.05
+                group_id = int(extras.get("b2m_group", 0)) if isinstance(extras, dict) else 0
+
+                joint_defs.append(
+                    JointDef(
+                        name=str(nd.get("name") or f"joint_{j}"),
+                        parent=joint_parents[j],
+                        translation=tr,  # type: ignore[arg-type]
+                        rotation=rot,    # type: ignore[arg-type]
+                        world_head=wh,   # type: ignore[arg-type]
+                        world_tail=wt,   # type: ignore[arg-type]
+                        radius=radius,
+                        group_id=group_id,
+                    )
+                )
+
+            skeleton = SkeletonData(
+                name=str(skin0.get("name") or "Skeleton"),
+                joints=joint_defs,
+                inverse_bind_matrices=ibm,
+            )
+
+    # Parse animations targeting skeleton joints if present
+    animations: List[AnimationClip] = []
+    if (gltf.get("animations") or []) and skeleton is not None:
+        for a_idx, anim in enumerate(gltf.get("animations") or []):
+            samplers_raw = anim.get("samplers") or []
+            tracks: List[AnimationTrack] = []
+            for ch in anim.get("channels") or []:
+                tgt = ch.get("target") or {}
+                if "node" not in tgt or "path" not in tgt:
+                    continue
+                nidx = int(tgt["node"])
+                if nidx not in node_to_joint:
+                    continue
+                smp = samplers_raw[int(ch["sampler"])]
+                times = _read_accessor(gltf, bin_bytes, int(smp["input"])).astype(np.float32).reshape(-1)
+                values = _read_accessor(gltf, bin_bytes, int(smp["output"])).astype(np.float32)
+                tracks.append(
+                    AnimationTrack(
+                        joint_index=node_to_joint[nidx],
+                        path=str(tgt["path"]),
+                        times=times,
+                        values=values,
+                    )
+                )
+            if tracks:
+                animations.append(
+                    AnimationClip(
+                        name=str(anim.get("name") or f"anim_{a_idx}"),
+                        tracks=tracks,
+                    )
+                )
+
+    return SceneModel(parts=parts, source_path=p, skeleton=skeleton, animations=animations)
 
 
 def load_obj(path: Path | str) -> SceneModel:
@@ -604,7 +889,13 @@ def save_glb(scene: SceneModel, out_path: Path | str) -> Dict[str, Any]:
         buffer_views.append(bv)
         return bv_idx
 
-    def append_accessor(arr: np.ndarray, comp_type: int, acc_type: str, target: int, include_minmax: bool = False) -> int:
+    def append_accessor(
+        arr: np.ndarray,
+        comp_type: int,
+        acc_type: str,
+        target: Optional[int] = None,
+        include_minmax: bool = False,
+    ) -> int:
         c_arr = np.ascontiguousarray(arr)
         bv_idx = append_bytes(c_arr.tobytes(), target=target)
         acc: Dict[str, Any] = {
@@ -614,8 +905,12 @@ def save_glb(scene: SceneModel, out_path: Path | str) -> Dict[str, Any]:
             "type": acc_type,
         }
         if include_minmax and len(c_arr) > 0:
-            acc["min"] = [float(x) for x in c_arr.min(axis=0)]
-            acc["max"] = [float(x) for x in c_arr.max(axis=0)]
+            if c_arr.ndim == 1:
+                acc["min"] = [float(c_arr.min())]
+                acc["max"] = [float(c_arr.max())]
+            else:
+                acc["min"] = [float(x) for x in c_arr.min(axis=0)]
+                acc["max"] = [float(x) for x in c_arr.max(axis=0)]
         acc_idx = len(accessors)
         accessors.append(acc)
         return acc_idx
@@ -631,6 +926,7 @@ def save_glb(scene: SceneModel, out_path: Path | str) -> Dict[str, Any]:
 
     total_verts = 0
     total_tris = 0
+    part_has_skin: List[bool] = []
 
     for p_idx, part in enumerate(scene.parts):
         V = np.ascontiguousarray(part.V, dtype=np.float32)
@@ -656,6 +952,20 @@ def save_glb(scene: SceneModel, out_path: Path | str) -> Dict[str, Any]:
         if part.COL is not None and len(part.COL) == len(V):
             col = np.ascontiguousarray(part.COL[:, :3], dtype=np.float32)
             attrs["COLOR_0"] = append_accessor(col, 5126, "VEC3", 34962)
+
+        has_skin_attrs = (
+            part.JOINTS is not None
+            and part.WEIGHTS is not None
+            and len(part.JOINTS) == len(V)
+            and len(part.WEIGHTS) == len(V)
+        )
+        if has_skin_attrs:
+            assert part.JOINTS is not None and part.WEIGHTS is not None
+            J_arr = np.ascontiguousarray(part.JOINTS, dtype=np.uint16).reshape(len(V), 4)
+            W_arr = np.ascontiguousarray(part.WEIGHTS, dtype=np.float32).reshape(len(V), 4)
+            attrs["JOINTS_0"] = append_accessor(J_arr, 5123, "VEC4", 34962)
+            attrs["WEIGHTS_0"] = append_accessor(W_arr, 5126, "VEC4", 34962)
+        part_has_skin.append(has_skin_attrs)
 
         idx_acc = append_accessor(F, 5125, "SCALAR", 34963)
 
@@ -690,11 +1000,110 @@ def save_glb(scene: SceneModel, out_path: Path | str) -> Dict[str, Any]:
         )
         nodes.append({"name": part.name or f"part_{p_idx}", "mesh": p_idx})
 
+    scene_root_nodes: List[int] = list(range(len(nodes)))
+    skins_out: List[Dict[str, Any]] = []
+    animations_out: List[Dict[str, Any]] = []
+
+    if scene.skeleton is not None and len(scene.skeleton.joints) > 0:
+        skel = scene.skeleton
+        n_joints = len(skel.joints)
+        base_joint_node = len(nodes)
+        joint_node_indices = [base_joint_node + j for j in range(n_joints)]
+
+        children_map: List[List[int]] = [[] for _ in range(n_joints)]
+        root_joint_nodes: List[int] = []
+        for j, jd in enumerate(skel.joints):
+            if 0 <= jd.parent < n_joints:
+                children_map[jd.parent].append(joint_node_indices[j])
+            else:
+                root_joint_nodes.append(joint_node_indices[j])
+
+        for j, jd in enumerate(skel.joints):
+            j_node: Dict[str, Any] = {
+                "name": jd.name or f"joint_{j}",
+                "translation": [float(x) for x in jd.translation[:3]],
+                "rotation": [float(x) for x in jd.rotation[:4]],
+                "extras": {
+                    "b2m_tail": [float(x) for x in jd.world_tail[:3]],
+                    "b2m_radius": float(jd.radius),
+                    "b2m_group": int(jd.group_id),
+                },
+            }
+            if children_map[j]:
+                j_node["children"] = children_map[j]
+            nodes.append(j_node)
+
+        for p_idx, skinned in enumerate(part_has_skin):
+            if skinned:
+                nodes[p_idx]["skin"] = 0
+
+        scene_root_nodes.extend(root_joint_nodes)
+
+        # Transpose (J, 4, 4) row-major -> glTF column-major MAT4; NO bufferView.target per spec
+        ibm_row = np.asarray(skel.inverse_bind_matrices, dtype=np.float32).reshape(n_joints, 4, 4)
+        ibm_col = np.ascontiguousarray(np.transpose(ibm_row, (0, 2, 1)), dtype=np.float32)
+        ibm_acc = append_accessor(ibm_col, 5126, "MAT4", target=None, include_minmax=False)
+
+        skin_obj: Dict[str, Any] = {
+            "name": skel.name or "Skeleton",
+            "joints": joint_node_indices,
+            "inverseBindMatrices": ibm_acc,
+        }
+        if root_joint_nodes:
+            skin_obj["skeleton"] = root_joint_nodes[0]
+        skins_out.append(skin_obj)
+
+        for a_idx, clip in enumerate(scene.animations or []):
+            anim_samplers: List[Dict[str, Any]] = []
+            anim_channels: List[Dict[str, Any]] = []
+            for track in clip.tracks:
+                if not (0 <= track.joint_index < n_joints):
+                    continue
+                times = np.ascontiguousarray(track.times, dtype=np.float32).reshape(-1)
+                if len(times) == 0:
+                    continue
+                in_acc = append_accessor(times, 5126, "SCALAR", target=None, include_minmax=True)
+                if track.path == "rotation":
+                    vals = np.ascontiguousarray(track.values, dtype=np.float32).reshape(len(times), 4)
+                    out_acc = append_accessor(vals, 5126, "VEC4", target=None, include_minmax=False)
+                elif track.path in ("translation", "scale"):
+                    vals = np.ascontiguousarray(track.values, dtype=np.float32).reshape(len(times), 3)
+                    out_acc = append_accessor(vals, 5126, "VEC3", target=None, include_minmax=False)
+                else:
+                    vals = np.ascontiguousarray(track.values, dtype=np.float32).reshape(len(times), -1)
+                    acc_t = {1: "SCALAR", 2: "VEC2", 3: "VEC3", 4: "VEC4"}.get(vals.shape[1], "SCALAR")
+                    out_acc = append_accessor(vals, 5126, acc_t, target=None, include_minmax=False)
+                smp_idx = len(anim_samplers)
+                anim_samplers.append(
+                    {
+                        "input": in_acc,
+                        "interpolation": "LINEAR",
+                        "output": out_acc,
+                    }
+                )
+                anim_channels.append(
+                    {
+                        "sampler": smp_idx,
+                        "target": {
+                            "node": joint_node_indices[track.joint_index],
+                            "path": track.path,
+                        },
+                    }
+                )
+            if anim_channels:
+                animations_out.append(
+                    {
+                        "name": clip.name or f"anim_{a_idx}",
+                        "samplers": anim_samplers,
+                        "channels": anim_channels,
+                    }
+                )
+
     _pad4(bin_buf, 0)
     gltf_doc: Dict[str, Any] = {
         "asset": {"version": "2.0", "generator": "banana2mesh-toolkit"},
         "scene": 0,
-        "scenes": [{"name": "Scene", "nodes": list(range(len(nodes)))}],
+        "scenes": [{"name": "Scene", "nodes": scene_root_nodes}],
         "nodes": nodes,
         "meshes": meshes,
         "materials": materials,
@@ -706,6 +1115,10 @@ def save_glb(scene: SceneModel, out_path: Path | str) -> Dict[str, Any]:
         gltf_doc["samplers"] = samplers
         gltf_doc["images"] = images
         gltf_doc["textures"] = textures
+    if skins_out:
+        gltf_doc["skins"] = skins_out
+    if animations_out:
+        gltf_doc["animations"] = animations_out
 
     json_bytes = bytearray(json.dumps(gltf_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
     _pad4(json_bytes, 0x20)
@@ -729,13 +1142,18 @@ def save_glb(scene: SceneModel, out_path: Path | str) -> Dict[str, Any]:
             os.unlink(tmp_name)
         raise
 
-    return {
+    res: Dict[str, Any] = {
         "path": str(out),
         "parts": len(scene.parts),
         "vertices": int(total_verts),
         "triangles": int(total_tris),
         "size_kb": round(out.stat().st_size / 1024.0, 2),
     }
+    if skins_out and scene.skeleton is not None:
+        res["joints"] = len(scene.skeleton.joints)
+    if animations_out:
+        res["animations"] = len(animations_out)
+    return res
 
 
 def save_obj(scene: SceneModel, out_path: Path | str) -> Dict[str, Any]:

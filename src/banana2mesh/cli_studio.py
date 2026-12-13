@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from banana2mesh import cad, character_param as char_mod, hybrid
+from banana2mesh import cad, character_param as char_mod, hybrid, physics as phys_mod, rig as rig_mod
 from banana2mesh.mesh_toolkit.glb_io import SceneModel, load_mesh, save_mesh
 from banana2mesh.presets import DEFAULT_PRESET
 from banana2mesh.providers import DEFAULT_PROVIDER, PROVIDER_REGISTRY
@@ -339,6 +339,162 @@ def _add_body_param_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--leg-length-ratio", type=float, default=None, help="Leg length proportion multiplier.")
 
 
+def _parse_vec3(raw: str) -> tuple[float, float, float]:
+    vals = [float(s.strip()) for s in raw.split(",") if s.strip()]
+    if len(vals) != 3:
+        raise ValueError(f"Expected 3 comma-separated floats, got '{raw}'")
+    return (vals[0], vals[1], vals[2])
+
+
+def _load_optional_rig_profile(path: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not path:
+        return None
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# banana2mesh rig ...
+# ---------------------------------------------------------------------------
+
+def _cmd_rig_poses(args: argparse.Namespace) -> int:
+    return _emit(
+        {
+            "ok": True,
+            "op": "rig:poses",
+            "poses": sorted(rig_mod.POSE_PRESETS.keys()),
+            "animations": ["idle_breathe", "hero_turn", "walk_cycle"],
+            "bones": list(rig_mod.BONE_NAMES),
+        },
+        args.json,
+    )
+
+
+def _cmd_rig_auto(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.input)
+    rp = _load_optional_rig_profile(args.rig_profile)
+    scene = rig_mod.auto_rig_scene(scene, rig_profile=rp, smooth_iters=int(args.smooth_iters))
+    clips_added: List[str] = []
+    if args.anim:
+        assert scene.skeleton is not None
+        for cname in [t.strip() for t in args.anim.split(",") if t.strip()]:
+            clip = rig_mod.build_animation_clip(scene.skeleton, cname)
+            scene.animations.append(clip)
+            clips_added.append(clip.name)
+    out_scene = scene
+    if args.pose:
+        out_scene = rig_mod.pose_scene(scene, pose=args.pose, use_dqs=not bool(args.lbs))
+    out_info = save_mesh(out_scene, args.out)
+    skinned_parts = [p.name for p in out_scene.parts if p.JOINTS is not None and p.WEIGHTS is not None]
+    return _emit(
+        {
+            "ok": True,
+            "op": "rig:auto",
+            "joints": len(out_scene.skeleton.joints) if out_scene.skeleton else 0,
+            "skinned_parts": skinned_parts,
+            "pose": args.pose,
+            "animations": clips_added,
+            "output": out_info,
+        },
+        args.json,
+    )
+
+
+def _cmd_rig_attach(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.character)
+    prop = load_mesh(args.prop)
+    rp = _load_optional_rig_profile(args.rig_profile)
+    if scene.skeleton is None:
+        scene = rig_mod.auto_rig_scene(scene, rig_profile=rp)
+    if args.pose:
+        scene = rig_mod.pose_scene(scene, pose=args.pose, use_dqs=True)
+    merged = rig_mod.attach_prop_to_bone(
+        scene,
+        prop,
+        bone_name=args.bone,
+        pose=args.pose,
+        local_offset=_parse_vec3(args.offset),
+        local_euler_deg=_parse_vec3(args.euler),
+        scale=float(args.scale),
+        prop_pivot=_parse_vec3(args.pivot),
+        world_up_align=bool(args.hang),
+    )
+    out_info = save_mesh(merged, args.out)
+    return _emit(
+        {
+            "ok": True,
+            "op": "rig:attach",
+            "bone": args.bone,
+            "pose": args.pose,
+            "parts": [p.name for p in merged.parts],
+            "output": out_info,
+        },
+        args.json,
+    )
+
+
+# ---------------------------------------------------------------------------
+# banana2mesh physics ...
+# ---------------------------------------------------------------------------
+
+def _cmd_physics_presets(args: argparse.Namespace) -> int:
+    presets_dict = {
+        name: {
+            "drag": p.drag,
+            "damping": p.damping,
+            "stretch_compliance": p.stretch_compliance,
+            "bend_compliance": p.bend_compliance,
+            "tether_stiffness": p.tether_stiffness,
+            "wind_turbulence": p.wind_turbulence,
+        }
+        for name, p in phys_mod.MATERIAL_PRESETS.items()
+    }
+    return _emit({"ok": True, "op": "physics:presets", "presets": presets_dict}, args.json)
+
+
+def _cmd_physics_simulate(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.input)
+    rp = _load_optional_rig_profile(args.rig_profile)
+    wind = _parse_vec3(args.wind)
+    sim_parts = tuple(t.strip() for t in args.parts.split(",") if t.strip())
+    draped, metrics = phys_mod.simulate_scene_physics(
+        scene,
+        rig_profile=rp,
+        pose=args.pose,
+        wind=wind,
+        steps=int(args.steps),
+        hair_preset=args.hair_preset,
+        cloth_preset=args.cloth_preset,
+        skirt_preset=args.skirt_preset,
+        sim_parts=sim_parts,
+    )
+    if args.prop:
+        prop = load_mesh(args.prop)
+        draped = rig_mod.attach_prop_to_bone(
+            draped,
+            prop,
+            bone_name=args.prop_bone,
+            pose=args.pose,
+            local_offset=_parse_vec3(args.prop_offset),
+            local_euler_deg=_parse_vec3(args.prop_euler),
+            scale=float(args.prop_scale),
+            prop_pivot=_parse_vec3(args.prop_pivot),
+            world_up_align=bool(args.prop_hang),
+        )
+    out_info = save_mesh(draped, args.out)
+    return _emit(
+        {
+            "ok": True,
+            "op": "physics:simulate",
+            "pose": args.pose,
+            "wind": list(wind),
+            "steps": int(args.steps),
+            "metrics": metrics,
+            "output": out_info,
+        },
+        args.json,
+    )
+
+
 def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Attach `cad`, `char`, and `hybrid` subcommand groups to the main banana2mesh CLI."""
     # 1) cad
@@ -543,3 +699,66 @@ def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.A
     p_hc.add_argument("--dry-run", action="store_true")
     p_hc.add_argument("--json", action="store_true")
     p_hc.set_defaults(func=_cmd_hybrid_character)
+
+    # 4) rig (glTF 2.0 auto-rigging, posing, procedural animation & bone socket attachment)
+    p_rig = subparsers.add_parser("rig", help="Humanoid glTF 2.0 auto-rigging, DQS posing, procedural animations, and prop sockets ($0).")
+    rsub = p_rig.add_subparsers(dest="rig_action", required=True)
+
+    p_rp = rsub.add_parser("poses", help="List built-in hero pose presets, animation clips, and humanoid bone names.")
+    p_rp.add_argument("--json", action="store_true")
+    p_rp.set_defaults(func=_cmd_rig_poses)
+
+    p_ra = rsub.add_parser("auto", help="Auto-rig a character .glb with 20-bone glTF 2.0 skinning weights + optional animations ($0).")
+    p_ra.add_argument("input", help="Input character .glb or .obj.")
+    p_ra.add_argument("--rig-profile", default=None, help="Optional rig_profile.json from char mannequin or hybrid character.")
+    p_ra.add_argument("--smooth-iters", type=int, default=6, help="Canonical Laplacian weight smoothing passes (default: 6).")
+    p_ra.add_argument("--anim", default=None, help="Optional comma-separated glTF animation clips to embed (idle_breathe,hero_turn,walk_cycle).")
+    p_ra.add_argument("--pose", default=None, help="Optional static hero pose to bake via Dual-Quaternion Skinning.")
+    p_ra.add_argument("--lbs", action="store_true", help="Use Linear Blend Skinning instead of Dual-Quaternion Skinning.")
+    p_ra.add_argument("-o", "--out", required=True, help="Output rigged .glb path.")
+    p_ra.add_argument("--json", action="store_true")
+    p_ra.set_defaults(func=_cmd_rig_auto)
+
+    p_ratt = rsub.add_parser("attach", help="Attach a weapon/lantern/CAD prop to a character bone socket (e.g. hand_r) ($0).")
+    p_ratt.add_argument("character", help="Input character .glb.")
+    p_ratt.add_argument("prop", help="Prop/weapon .glb or .obj to attach.")
+    p_ratt.add_argument("--bone", default="hand_r", help="Target humanoid bone socket (default: hand_r).")
+    p_ratt.add_argument("--rig-profile", default=None)
+    p_ratt.add_argument("--pose", default=None, help="Optional pose preset to apply before attaching.")
+    p_ratt.add_argument("--offset", default="0,0,0", help="Local socket offset x,y,z in meters.")
+    p_ratt.add_argument("--euler", default="0,0,0", help="Local socket rotation rx,ry,rz in degrees.")
+    p_ratt.add_argument("--pivot", default="0,0,0", help="Prop-space grip pivot x,y,z snapped to the socket.")
+    p_ratt.add_argument("--hang", action="store_true", help="Align prop vertical +Y to world gravity (for lanterns/chains).")
+    p_ratt.add_argument("--scale", type=float, default=1.0, help="Uniform prop scale multiplier.")
+    p_ratt.add_argument("-o", "--out", required=True)
+    p_ratt.add_argument("--json", action="store_true")
+    p_ratt.set_defaults(func=_cmd_rig_attach)
+
+    # 5) physics (zero-dep C++20 XPBD cloth & hair simulation)
+    p_phys = subparsers.add_parser("physics", help="C++20 XPBD cloth, cape, skirt, and hair physics simulation with body capsule SDF collision ($0).")
+    fsub = p_phys.add_subparsers(dest="physics_action", required=True)
+
+    p_fp = fsub.add_parser("presets", help="List built-in XPBD cloth & hair material presets.")
+    p_fp.add_argument("--json", action="store_true")
+    p_fp.set_defaults(func=_cmd_physics_presets)
+
+    p_fs = fsub.add_parser("simulate", help="Simulate XPBD cloth & hair draping/wind on a character (with optional pose & prop) ($0).")
+    p_fs.add_argument("input", help="Input character .glb.")
+    p_fs.add_argument("--rig-profile", default=None, help="Optional rig_profile.json.")
+    p_fs.add_argument("--pose", default="hero_idle", help="Hero pose preset (bind, hero_idle, sword_ready, lantern_hold, valkyrie_hover, dramatic_turn).")
+    p_fs.add_argument("--wind", default="2.8,0.3,0.8", help="World wind vector wx,wy,wz in m/s (default: 2.8,0.3,0.8).")
+    p_fs.add_argument("--steps", type=int, default=75, help="XPBD simulation frames (default: 75).")
+    p_fs.add_argument("--hair-preset", default="anime_hair", choices=list(phys_mod.MATERIAL_PRESETS.keys()))
+    p_fs.add_argument("--cloth-preset", default="silk_cape", choices=list(phys_mod.MATERIAL_PRESETS.keys()))
+    p_fs.add_argument("--skirt-preset", default="pleated_skirt", choices=list(phys_mod.MATERIAL_PRESETS.keys()))
+    p_fs.add_argument("--parts", default="hair,outfit", help="Comma-separated part names to simulate (default: hair,outfit).")
+    p_fs.add_argument("--prop", default=None, help="Optional prop/weapon .glb to attach to --prop-bone.")
+    p_fs.add_argument("--prop-bone", default="hand_r")
+    p_fs.add_argument("--prop-offset", default="0,0,0")
+    p_fs.add_argument("--prop-euler", default="0,0,0")
+    p_fs.add_argument("--prop-pivot", default="0,0,0", help="Prop-space grip pivot x,y,z snapped to the bone socket.")
+    p_fs.add_argument("--prop-hang", action="store_true", help="Keep prop vertical +Y gravity-aligned (for lanterns).")
+    p_fs.add_argument("--prop-scale", type=float, default=1.0)
+    p_fs.add_argument("-o", "--out", required=True, help="Output draped scene .glb or .obj.")
+    p_fs.add_argument("--json", action="store_true")
+    p_fs.set_defaults(func=_cmd_physics_simulate)
