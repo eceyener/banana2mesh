@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from banana2mesh import cad, character_param as char_mod, combat as combat_mod, hybrid, motion as motion_mod, physics as phys_mod, rig as rig_mod
+from banana2mesh import anim as anim_mod, cad, character_param as char_mod, combat as combat_mod, hybrid, motion as motion_mod, physics as phys_mod, rig as rig_mod
 from banana2mesh.mesh_toolkit.glb_io import SceneModel, load_mesh, save_mesh
 from banana2mesh.presets import DEFAULT_PRESET
 from banana2mesh.providers import DEFAULT_PROVIDER, PROVIDER_REGISTRY
@@ -662,6 +662,85 @@ def _cmd_motion_fit(args: argparse.Namespace) -> int:
     )
 
 
+# ---------------------------------------------------------------------------
+# banana2mesh anim ... (MotionScript .b2m.anim DSL, Validator, Baker & AI Author)
+# ---------------------------------------------------------------------------
+
+def _cmd_anim_macros(args: argparse.Namespace) -> int:
+    return _emit(
+        {
+            "ok": True,
+            "op": "anim:macros",
+            "macros": sorted(anim_mod.MOTION_MACROS.keys()),
+        },
+        args.json,
+    )
+
+
+def _cmd_anim_validate(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.rig) if args.rig else None
+    weapon = load_mesh(args.weapon) if args.weapon else None
+    rp = _load_optional_rig_profile(args.rig_profile)
+    rep = anim_mod.validate_motion_script(
+        Path(args.script),
+        scene=scene,
+        rig_profile=rp,
+        weapon_scene=weapon,
+        weapon_type=args.weapon_type,
+        fps=args.fps,
+        mode=args.mode,
+    )
+    payload = {"op": "anim:validate", **rep.to_dict()}
+    _emit(payload, args.json)
+    return 0 if rep.ok else 1
+
+
+def _cmd_anim_bake(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.character)
+    weapon = load_mesh(args.weapon) if args.weapon else None
+    rp = _load_optional_rig_profile(args.rig_profile)
+    baked, rep = anim_mod.bake_clip_to_scene(
+        scene,
+        Path(args.script),
+        rig_profile=rp,
+        weapon_scene=weapon,
+        weapon_type=args.weapon_type,
+        fps=args.fps,
+        collision_mode=args.mode,
+        refine_weapon=not bool(args.no_refine),
+        blade_length=args.blade_length,
+    )
+    out_info = save_mesh(baked, args.out)
+    return _emit(
+        {
+            "ok": rep.ok,
+            "op": "anim:bake",
+            "report": rep.to_dict(),
+            "output": out_info,
+        },
+        args.json,
+    )
+
+
+def _cmd_anim_ai_author(args: argparse.Namespace) -> int:
+    scene = load_mesh(args.character) if args.character else None
+    res = anim_mod.author_motion_script(
+        args.prompt,
+        scene=scene,
+        reference_sheet=args.ref_sheet,
+        weapon_type=args.weapon_type,
+        provider_name=args.provider,
+        max_repairs=args.max_repairs,
+        dry_run=bool(args.dry_run),
+    )
+    if not args.dry_run and args.out and res.get("script"):
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(str(res["script"]), encoding="utf-8")
+        res["script_path"] = str(out_p)
+    return _emit({"op": "anim:ai-author", **res}, args.json)
+
+
 def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Attach `cad`, `char`, and `hybrid` subcommand groups to the main banana2mesh CLI."""
     # 1) cad
@@ -1026,3 +1105,51 @@ def register_studio_subparsers(subparsers: argparse._SubParsersAction[argparse.A
     p_mf.add_argument("-o", "--out", required=True, help="Output animated .glb.")
     p_mf.add_argument("--json", action="store_true")
     p_mf.set_defaults(func=_cmd_motion_fit)
+
+    # 8) anim (Declarative MotionScript .b2m.anim DSL, SO(3) Collision Validator, Baker & AI Author)
+    p_anim = subparsers.add_parser(
+        "anim",
+        help="Declarative MotionScript (.b2m.anim) biomechanical animation DSL, SO(3) collision validator, glTF baker & AI script author.",
+    )
+    asub = p_anim.add_subparsers(dest="anim_action", required=True)
+
+    p_am = asub.add_parser("macros", help="List built-in compile-time biomechanical MotionScript macros.")
+    p_am.add_argument("--json", action="store_true")
+    p_am.set_defaults(func=_cmd_anim_macros)
+
+    p_av = asub.add_parser("validate", help="Validate a .b2m.anim script against a 50-bone rig (foot-lock, SO(3) collision, deviation & grip).")
+    p_av.add_argument("script", help="Input .b2m.anim MotionScript file.")
+    p_av.add_argument("--rig", default=None, help="Optional character .glb (defaults to parametric mannequin).")
+    p_av.add_argument("--rig-profile", default=None)
+    p_av.add_argument("--weapon", default=None, help="Optional weapon .glb/.obj for weapon-vs-body & skinned grip checks.")
+    p_av.add_argument("--weapon-type", default="katana", choices=sorted(combat_mod.WEAPON_PROFILES.keys()))
+    p_av.add_argument("--fps", type=int, default=24)
+    p_av.add_argument("--mode", default=None, choices=["strict", "auto", "flex"], help="Override collision policy mode.")
+    p_av.add_argument("--json", action="store_true")
+    p_av.set_defaults(func=_cmd_anim_validate)
+
+    p_ab = asub.add_parser("bake", help="Compile & bake a .b2m.anim MotionScript onto a character .glb with 50-bone glTF 2.0 animation ($0).")
+    p_ab.add_argument("character", help="Input character .glb.")
+    p_ab.add_argument("script", help="Input .b2m.anim MotionScript file.")
+    p_ab.add_argument("--rig-profile", default=None)
+    p_ab.add_argument("--weapon", default=None, help="Optional weapon .glb/.obj to equip with 19-station skinned finger wrap.")
+    p_ab.add_argument("--weapon-type", default="katana", choices=sorted(combat_mod.WEAPON_PROFILES.keys()))
+    p_ab.add_argument("--fps", type=int, default=None)
+    p_ab.add_argument("--mode", default=None, choices=["strict", "auto", "flex"])
+    p_ab.add_argument("--blade-length", type=float, default=None)
+    p_ab.add_argument("--no-refine", action="store_true")
+    p_ab.add_argument("-o", "--out", required=True, help="Output animated .glb.")
+    p_ab.add_argument("--json", action="store_true")
+    p_ab.set_defaults(func=_cmd_anim_bake)
+
+    p_aa = asub.add_parser("ai-author", help="Ask Gemini to author a .b2m.anim MotionScript (with closed-loop biomechanical validation & self-repair).")
+    p_aa.add_argument("prompt", help="Natural-language motion choreography prompt.")
+    p_aa.add_argument("--character", default=None, help="Optional character .glb for validation.")
+    p_aa.add_argument("--ref-sheet", default=None, help="Optional Nano Banana 3 visual keyframe reference PNG.")
+    p_aa.add_argument("--weapon-type", default=None, choices=sorted(combat_mod.WEAPON_PROFILES.keys()))
+    p_aa.add_argument("--provider", choices=list(PROVIDER_REGISTRY.keys()), default=DEFAULT_PROVIDER)
+    p_aa.add_argument("--max-repairs", type=int, default=2)
+    p_aa.add_argument("-o", "--out", default=None, help="Output .b2m.anim file path.")
+    p_aa.add_argument("--dry-run", action="store_true")
+    p_aa.add_argument("--json", action="store_true")
+    p_aa.set_defaults(func=_cmd_anim_ai_author)

@@ -1,6 +1,6 @@
-# Banana2Mesh v1.3 — Use Gemini Nano Banana to Create 3D Assets
+# Banana2Mesh v1.4 — Use Gemini Nano Banana to Create 3D Assets
 
-**No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped, 50-bone 3-phalanx rigged, AI keyframe-animated, combat-IK & anti-penetration cloth-simulated** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core**, **Gemini Nano Banana 3** multi-view & master-keyframe synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
+**No GPU. No 3D AI model required.** Build watertight, **UV-textured, tangent-space normal-mapped, 50-bone 3-phalanx rigged, MotionScript (`.b2m.anim`) biomechanically animated, $\mathrm{SO}(3)$ collision-certified & XPBD cloth-simulated** `.glb` and `.obj` 3D assets on any CPU using a standalone **C++20 native core**, **Gemini Nano Banana 3** multi-view synthesis, a **fluent Python SDK**, and an **agent-first CLI**.
 
 <p align="center">
   <img src="assets/showcase_turntable.gif" alt="Banana2Mesh v1.0 — 360° PBR & Clay Normal-Relief Showcase (No GPU, No 3D AI Model)" width="100%" />
@@ -56,12 +56,50 @@ guides = scene.render_guides("output/guides", layout="6view", tile_res=512)
 plan = scene.paint_with_ai("ivory and rose-gold valkyrie plate", "output/valkyrie_pbr", mode="project", dry_run=True)
 ```
 
-> **Documentation & Runnable Examples:** Browse the full [v1.3 Documentation](docs/index.md) ([Python SDK](docs/python-sdk.md), [CAD Kernel](docs/cad-kernel.md), [Parametric Character](docs/parametric-character.md), [Rigging & XPBD Physics](docs/rig-and-physics.md), [Weapon Auto-Grip & Combat](docs/combat-system.md), [AI Keyframe Motion & Anti-Penetration](docs/ai-keyframe-motion.md), [Hybrid Workflow](docs/hybrid-guide-workflow.md), [Mesh Toolkit](docs/mesh-toolkit.md), [CLI Reference](docs/cli-reference.md)) and run the zero-cost scripts in [`examples/`](examples/):
+> **Documentation & Runnable Examples:** Browse the full [v1.4 Documentation](docs/index.md) ([Python SDK](docs/python-sdk.md), [CAD Kernel](docs/cad-kernel.md), [Parametric Character](docs/parametric-character.md), [Rigging & XPBD Physics](docs/rig-and-physics.md), [Weapon Auto-Grip & Combat](docs/combat-system.md), [MotionScript `.b2m.anim` Engine](docs/motionscript-dsl.md), [AI Keyframe Motion & Anti-Penetration](docs/ai-keyframe-motion.md), [Hybrid Workflow](docs/hybrid-guide-workflow.md), [Mesh Toolkit](docs/mesh-toolkit.md), [CLI Reference](docs/cli-reference.md)) and run the zero-cost scripts in [`examples/`](examples/):
 > - [`examples/01_cad_weapon_assembly.py`](examples/01_cad_weapon_assembly.py)
 > - [`examples/02_parametric_character_studio.py`](examples/02_parametric_character_studio.py)
 > - [`examples/03_hybrid_guide_and_polish.py`](examples/03_hybrid_guide_and_polish.py)
 > - [`examples/04_rig_and_cloth_physics.py`](examples/04_rig_and_cloth_physics.py)
 > - [`examples/05_combat_choreography.py`](examples/05_combat_choreography.py)
+> - [`examples/06_motionscript_studio.py`](examples/06_motionscript_studio.py)
+
+---
+
+## New in v1.4: Declarative MotionScript (`.b2m.anim`), Compile-Time $\mathrm{SO}(3)$ Collision & Skinned Grip Engine
+
+Author — or let Gemini author in a closed validation loop (`banana2mesh anim ai-author`) — **continuous, seconds-based biomechanical animation scripts (`.b2m.anim`)** with **0.00 mm foot-skate**, **multi-layer $\mathrm{SO}(3)$ self & weapon collision certification**, **19-station skinned finger-wrap (`≤ 0.25 mm`)**, **viscoelastic recoil**, and **unlagged unilateral femur skirt clearance** — **100% on CPU at `$0`**:
+
+<p align="center">
+  <img src="assets/motionscript_showcase.gif" alt="Banana2Mesh v1.4 — Live MotionScript (.b2m.anim) Katana 3-Hit Kata & High Side Kick with 0.00mm Foot-Skate, SO(3) Clearance & Unlagged Skirt Flare" width="100%" />
+</p>
+
+<p align="center">
+  <img src="assets/motionscript_6panel_sheet.png" alt="Banana2Mesh v1.4 — 6-Phase MotionScript Showcase (Katana Kata + High Side Kick + Deep 3-Point Crouch)" width="100%" />
+</p>
+
+- **Continuous Seconds-Based MotionScript DSL (`b2m.anim` / `.b2m.anim`)**: Recursive-descent parser & fluent `ClipBuilder` with $C^2$ quintic easing ($u^3(u(6u-15)+10)$), additive semantic prefix layering, `pre_roll` equilibrium, 5 compile-time macros (`stance.guard`, `strike.punch`, `strike.slash`, `strike.kick`, `loco.step`) with pre-quaternion L/R mirroring, `pose { bone(...) }` blocks, and a 4× sub-stepped Adaptive **One-Euro Quaternion SLERP Filter**.
+- **Zero Foot-Skate Analytical Locomotion (`FootLockLocomotion`)**: Persistent world foot anchors + heading-sharing Law-of-Cosines 2-bone leg IK ($\Delta L \equiv 0$) + $45^\circ$ bind-relative ankle cone clamp (`0.00 mm` locked foot drift).
+- **Multi-Layer Compile-Time $\mathrm{SO}(3)$ Collision & 48-Bit Certificates (`PoseCollisionPipeline`)**:
+  - **C++20 Tapered Torso Superellipsoid Implicit SDF (`b2m_anim_eval_torso_sdf`)** with $C^1$ spatial anticipation margin + Hildreth Dual QP on $\mathrm{SO}(3)$.
+  - **Rigid-Hand Sphere-vs-Capsule + 2-Link Rotation Lift** (whole 15-bone hand translates rigidly, zero finger shear) + **Weapon-vs-Body $\mathrm{SO}(3)$ Active-Set Clearance Solver** (right-Jacobian transpose of $\exp(x)$ + 1/2/3-plane fallback + warm-start branch anchor).
+  - Supports `strict`, `auto`, and `flex` modes, scoped `allow_contact` windows, **48-bit Smallest-Three quaternion packing (`0.002°` mean error)**, and $O(1)$ Top-8 clearance certificates.
+- **19-Station Variable-Radius Skinned Finger-Wrap & Unlagged Skirt Proxy (`HandGraspSolver` & `GarmentClearanceProxy`)**: Extracts axial handle radii $R(y)$ from any weapon mesh, wraps all 15 3-phalanx finger bones with 3-pass skinned vertex refinement (`≤ 0.25 mm`), integrates 8-substep viscoelastic impact recoil, and drives unlagged unilateral femur skirt flare + phase-lagged cape velocity drag into C++20 XPBD.
+- **Closed-Loop AI MotionScript Authoring (`banana2mesh anim ai-author`)**: Translates text prompts (or Nano Banana 3 visual reference sheets) directly into validated `.b2m.anim` scripts with automatic `parse → validate → repair` feedback (`~$0.002`). → [MotionScript `.b2m.anim` Engine Guide](docs/motionscript-dsl.md)
+
+```bash
+# Validate foot-lock, SO(3) self+weapon collision & skinned grip ($0)
+uv run banana2mesh anim validate examples/animations/katana_three_hit_kata.b2m.anim \
+  --rig valkyrie.glb --weapon katana_4k.glb --json
+
+# Bake a MotionScript directly into a 50-bone glTF 2.0 character .glb ($0)
+uv run banana2mesh anim bake valkyrie.glb examples/animations/valkyrie_roundhouse_kick.b2m.anim \
+  -o valkyrie_kick.glb --json
+
+# Closed-loop AI MotionScript authoring from text or a Nano Banana 3 reference sheet (~$0.002)
+uv run banana2mesh anim ai-author "valkyrie high side kick and superhero 3-point crouch landing" \
+  --character valkyrie.glb -o kick_ai.b2m.anim --json
+```
 
 ---
 

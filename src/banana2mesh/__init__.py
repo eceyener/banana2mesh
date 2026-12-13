@@ -1,9 +1,10 @@
-"""Banana2Mesh v1.3: Hybrid Procedural CAD, Parametric Character, 50-Bone 3-Phalanx Rigging, Combat IK, Anti-Penetration XPBD & AI Keyframe Motion Studio."""
+"""Banana2Mesh v1.4: Hybrid CAD, Parametric Character, 50-Bone Hands, MotionScript (.b2m.anim) Biomechanical Engine, SO(3) Collision & XPBD Studio."""
 from __future__ import annotations
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
-from banana2mesh import cad, character, character_param, combat, hybrid, motion, physics, rig
+from banana2mesh import anim, cad, character, character_param, combat, hybrid, motion, physics, rig
+from banana2mesh.anim import ClipBuilder, CompileReport, MotionClipSpec
 from banana2mesh.character_param import BodyParams
 from banana2mesh.combat import CombatMoveSpec, WeaponAnalysis, WeaponProfile
 from banana2mesh.mesh_toolkit.glb_io import AnimationClip, SkeletonData
@@ -19,12 +20,15 @@ __all__ = [
     "__version__",
     "AnimationClip",
     "BodyParams",
+    "ClipBuilder",
     "CombatMoveSpec",
+    "CompileReport",
     "DEFAULT_PRESET",
     "FittedKeyframePose",
     "KeyframeLandmarks",
     "MaterialPreset",
     "Mesh",
+    "MotionClipSpec",
     "PRESETS",
     "Preset",
     "Scene",
@@ -32,6 +36,7 @@ __all__ = [
     "Studio",
     "WeaponAnalysis",
     "WeaponProfile",
+    "anim",
     "build_cpp",
     "cad",
     "character",

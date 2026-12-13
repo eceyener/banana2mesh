@@ -1,9 +1,9 @@
 ---
 name: banana2mesh
-description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 50-bone 3-phalanx sculpted hands & glTF 2.0 auto-rigging, C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip / 2-hand Arm IK martial-arts combat animations, Nano Banana 3 Master Keyframe-to-3D animations, or pixel-locked hybrid guides with zero GPU using the banana2mesh v1.3 CLI and Python SDK.
+description: Generate watertight 3D meshes (.glb / .obj) from text prompts, procedural C++20 CAD/CSG, parametric characters with zero-penetration AutoFit, 50-bone 3-phalanx sculpted hands & glTF 2.0 auto-rigging, C++20 XPBD cloth/hair physics & posed anti-penetration, weapon auto-grip / 2-hand Arm IK martial-arts combat animations, declarative MotionScript (.b2m.anim) biomechanical animations with SO(3) collision certification, or pixel-locked hybrid guides with zero GPU using the banana2mesh v1.4 CLI and Python SDK.
 ---
 
-# Banana2Mesh v1.3 Agent Skill
+# Banana2Mesh v1.4 Agent Skill
 
 Use `banana2mesh` to create, assemble, paint, inspect, sculpt, retopologize, and export watertight, UV-textured, tangent-space normal-mapped 3D assets on any CPU-only machine. All CLI commands support `--json` for deterministic machine parsing.
 
@@ -224,7 +224,28 @@ banana2mesh motion fit valkyrie.glb --landmarks ./output/kick/extracted_landmark
   --duration 2.6 --fps 24 -o ./output/kick/valkyrie_kick.glb --json
 ```
 
-## 12. Offline Surface Nets Reconstruction ($0)
+## 12. Declarative MotionScript (`.b2m.anim`) Biomechanical Engine (`banana2mesh anim`)
+
+Author, validate, and bake continuous seconds-based `.b2m.anim` scripts with $C^2$ quintic easing, 0.00 mm foot-locking, multi-layer $\mathrm{SO}(3)$ self & weapon collision (`strict`/`auto`/`flex`), 19-station skinned finger-wrap (`≤ 0.25 mm`), unlagged femur skirt flare, and closed-loop AI script authoring (`ai-author`):
+
+```bash
+# List compile-time biomechanical macros ($0)
+banana2mesh anim macros --json
+
+# Validate foot-lock, SO(3) collision & skinned grip ($0)
+banana2mesh anim validate examples/animations/katana_three_hit_kata.b2m.anim \
+  --rig valkyrie.glb --weapon katana_4k.glb --json
+
+# Bake .b2m.anim onto a 50-bone character .glb ($0)
+banana2mesh anim bake valkyrie.glb examples/animations/valkyrie_roundhouse_kick.b2m.anim \
+  -o valkyrie_kick.glb --json
+
+# Closed-loop AI MotionScript authoring (~$0.002)
+banana2mesh anim ai-author "spinning high side kick and superhero crouch landing" \
+  --character valkyrie.glb -o kick_ai.b2m.anim --json
+```
+
+## 13. Offline Surface Nets Reconstruction ($0)
 
 ```bash
 banana2mesh reconstruct \

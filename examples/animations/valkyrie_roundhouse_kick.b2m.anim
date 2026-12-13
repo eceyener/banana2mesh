@@ -1,0 +1,86 @@
+// Banana2Mesh MotionScript (.b2m.anim) — Athletic High Side Kick & Recovery
+// Demonstrates continuous seconds timeline, C2 quintic easing, persistent foot-locking,
+// compile-time SO(3) self-collision, and unlagged unilateral femur skirt clearance.
+
+clip "valkyrie_roundhouse_kick" {
+  duration: 2.60s;
+  loop: true;
+  pre_roll: 0.15s;
+  fps: 24;
+
+  collision {
+    mode: auto;
+    iteration_budget: 8;
+    penetration_tolerance: 0.003m;
+    deviation_budget: 14deg;
+  }
+
+  garments {
+    profile: heavy_cloak;
+    thigh_clearance: 0.052m;
+    cape_drag: 0.85;
+    skirt_flare_limit: 62deg;
+  }
+
+  timeline {
+    phase "martial_guard" {
+      duration: 0.35s;
+      easing: quintic;
+      parallel {
+        foot.lock(both);
+        macro stance.guard(style: martial, two_handed: false);
+        event("stance_ready", style: "martial");
+      }
+    }
+
+    phase "high_side_kick" {
+      duration: 0.85s;
+      easing: quintic;
+      parallel {
+        foot.lock(R);
+        foot.release(L);
+        macro strike.kick(side: L, kind: side, height: 1.15);
+        event("hitbox_kick_peak", power: 1.0);
+      }
+    }
+
+    phase "recovery_step" {
+      duration: 0.45s;
+      easing: quintic;
+      parallel {
+        foot.lock(R);
+        foot.step(L, 0.14, 0.0, 0.12);
+        joint.pelvis(4, 18, 0);
+        joint.spine(4, 14, -4);
+        joint.chest(4, 12, -4);
+        joint.head(-4, -22, 2);
+        joint.upper_arm_r(-42, 0, -24);
+        joint.forearm_r(-68, 0, 18);
+        joint.upper_arm_l(-28, 0, 34);
+        joint.forearm_l(-42, 0, -14);
+        hand(R, "fist");
+        hand(L, "open");
+      }
+    }
+
+    phase "crouch_land" {
+      duration: 0.45s;
+      easing: quintic;
+      parallel {
+        foot.lock(both);
+        macro stance.guard(style: crouch_land, two_handed: false);
+        event("ground_impact", force_n: 520);
+      }
+    }
+
+    phase "heroic_rise" {
+      duration: 0.50s;
+      easing: quintic;
+      parallel {
+        foot.lock(both);
+        macro stance.guard(style: martial, two_handed: false);
+        event("recovery_complete");
+      }
+    }
+  }
+}

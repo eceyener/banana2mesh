@@ -130,6 +130,17 @@ B2M_API int32_t b2m_phys_resolve_penetration(
     float* out_pos
 );
 
+/* Evaluates exact tapered torso superellipsoid implicit SDF in pelvis-local space:
+ *   F(x,y,z) = (x / rx(y))^4 + (z / rz(y))^4 + ((y - yc) / h)^6 = 1
+ * via 24-step radial bisection + Newton surface retraction.
+ * Writes signed distances (out_sd[n_pts]) and outward unit normals (out_nrm[3*n_pts]). */
+B2M_API int32_t b2m_anim_eval_torso_sdf(
+    const float* pts_local, int32_t n_pts,
+    float rx0, float rz0, float yc, float half_h,
+    float* out_sd,
+    float* out_nrm
+);
+
 #ifdef __cplusplus
 }
 #endif

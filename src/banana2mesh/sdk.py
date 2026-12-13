@@ -1289,6 +1289,47 @@ class Scene:
         out.last_report = info
         return out
 
+    def bake_motion_script(
+        self,
+        script_or_spec: Any,
+        *,
+        rig_profile: Optional[Dict[str, Any]] = None,
+        weapon: Optional[Union["Mesh", "Scene", SceneModel, Path, str]] = None,
+        weapon_type: str = "katana",
+        fps: Optional[int] = None,
+        collision_mode: Optional[str] = None,
+        refine_weapon: bool = True,
+        blade_length: Optional[float] = None,
+    ) -> "Scene":
+        """Compile a declarative MotionScript (`.b2m.anim`) with foot-locking, SO(3) collision & skinned grip into glTF 2.0."""
+        from banana2mesh import anim as anim_mod
+
+        w_sm: Optional[SceneModel] = None
+        if weapon is not None:
+            if isinstance(weapon, Mesh):
+                w_sm = SceneModel(parts=[weapon.part.clone()])
+            elif isinstance(weapon, Scene):
+                w_sm = weapon.model
+            elif isinstance(weapon, (str, Path)):
+                w_sm = load_mesh(weapon)
+            else:
+                w_sm = weapon
+
+        baked, report = anim_mod.bake_clip_to_scene(
+            self._model,
+            script_or_spec,
+            rig_profile=rig_profile,
+            weapon_scene=w_sm,
+            weapon_type=weapon_type,
+            fps=fps,
+            collision_mode=collision_mode,
+            refine_weapon=refine_weapon,
+            blade_length=blade_length,
+        )
+        out = Scene(baked)
+        out.last_report = report.to_dict()
+        return out
+
     def save(self, out_path: Path | str) -> Dict[str, Any]:
         """Save the full multi-part scene to ``.glb`` or ``.obj``."""
         report = save_mesh(self._model, out_path)
